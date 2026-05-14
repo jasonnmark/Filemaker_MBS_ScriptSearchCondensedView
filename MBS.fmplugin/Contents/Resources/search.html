@@ -2488,6 +2488,11 @@ var getSearchDocField = (searchDoc, field, caseSensitive = false) => {
 var getStepSearchText = (step, caseSensitive = false) => caseSensitive ? step.caseSensitiveSearchText : step.searchText;
 var scriptHasMatchingArea = (script, queryTerms, searchMode, caseSensitive = false) => fieldMatchesQuery(getSearchDocField(script.searchDoc, "name", caseSensitive), queryTerms, searchMode) || fieldMatchesQuery(getSearchDocField(script.searchDoc, "scriptId", caseSensitive), queryTerms, searchMode) || fieldMatchesQuery(getSearchDocField(script.searchDoc, "path", caseSensitive), queryTerms, searchMode) || script.steps.some((step) => fieldMatchesQuery(getStepSearchText(step, caseSensitive), queryTerms, searchMode));
 var getEffectiveQueryTerms = (normalizedQuery) => {
+	const trimmed = normalizedQuery.trim();
+	if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+		const phrase = trimmed.slice(1, -1).trim();
+		if (phrase) return [phrase];
+	}
 	const queryTerms = normalizedQuery.split(/\s+/).filter(Boolean);
 	const lastQueryTerm = queryTerms.length > 0 ? queryTerms[queryTerms.length - 1] : "";
 	if (queryTerms.length > 1 && lastQueryTerm.length < MIN_PREFIX_TERM_LENGTH) return queryTerms.slice(0, -1);
@@ -3108,7 +3113,7 @@ var scheduleControlsPopoverClose = () => {
 		closeControlsPopover();
 	}, CONTROLS_POPOVER_CLOSE_DELAY_MS);
 };
-var renderResultGroup = (entry, groupIndex = 0) => {
+var renderResultGroupTable = (entry) => {
 	const group = document.createElement("div");
 	group.className = "result-rows";
 	const isCollapsed = state.collapsedResults.has(entry.scriptId);
@@ -3165,6 +3170,155 @@ var renderResultGroup = (entry, groupIndex = 0) => {
 		updateToggleAllButton();
 	});
 	return group;
+};
+var renderResultGroupOriginal = (entry) => {
+	const article = document.createElement("article");
+	article.className = "result-card";
+	const isCollapsed = state.collapsedResults.has(entry.scriptId);
+	if (isCollapsed) article.classList.add("is-collapsed");
+	const header = document.createElement("header");
+	header.className = "result-header";
+	const headerMain = document.createElement("div");
+	headerMain.className = "result-head-main";
+	const pathHeader = document.createElement("div");
+	pathHeader.className = "result-path";
+	pathHeader.textContent = entry.groupPath || "Root level script";
+	headerMain.appendChild(pathHeader);
+	const scriptRow = document.createElement("div");
+	scriptRow.className = "result-title-row";
+	const scriptLink = createDeepLink(entry);
+	scriptRow.appendChild(createLinkedElement({
+		href: scriptLink,
+		text: `${entry.scriptName} - ${entry.scriptId}`,
+		className: "result-script-link",
+		title: "Script name and ID"
+	}));
+	const hitCount = document.createElement("span");
+	hitCount.className = "result-hit-count";
+	hitCount.textContent = `${entry.matches.length} ${entry.matches.length === 1 ? "match" : "matches"}`;
+	headerMain.appendChild(scriptRow);
+	headerMain.appendChild(hitCount);
+	header.appendChild(headerMain);
+	const toggleButton = document.createElement("button");
+	toggleButton.type = "button";
+	toggleButton.className = "result-toggle";
+	header.appendChild(toggleButton);
+	article.appendChild(header);
+	const body = document.createElement("div");
+	body.className = "result-body";
+	body.hidden = isCollapsed;
+	const items = document.createElement("div");
+	items.className = "result-items";
+	for (const match of entry.matches) {
+		const item = document.createElement("section");
+		item.className = `result-item result-item--${match.kind}${match.disabled ? " is-disabled" : ""}`;
+		const topRow = document.createElement("div");
+		topRow.className = "result-item-top";
+		const kind = document.createElement("span");
+		kind.className = `result-kind result-kind--${match.kind}`;
+		kind.textContent = match.kind === "step" ? "Step" : match.label;
+		topRow.appendChild(kind);
+		if (match.kind === "step") {
+			const stepMatchKey = getStepMatchKey(entry, match);
+			const canToggleStep = canToggleStepMatch(match);
+			const isStepExpanded = state.expandedStepMatches.has(stepMatchKey);
+			const stepLabel = `${match.disabled ? "// " : ""}${match.label}${match.line != null ? ` - Line ${match.line}` : ""}`;
+			topRow.appendChild(createLinkedElement({
+				href: createDeepLink(entry, match.line),
+				text: stepLabel,
+				className: "result-step-link"
+			}));
+			if (canToggleStep) {
+				const stepToggleButton = document.createElement("button");
+				stepToggleButton.type = "button";
+				stepToggleButton.className = "result-item-toggle";
+				stepToggleButton.textContent = isStepExpanded ? "Less" : "More";
+				stepToggleButton.setAttribute("aria-expanded", String(isStepExpanded));
+				stepToggleButton.addEventListener("click", () => {
+					if (state.expandedStepMatches.has(stepMatchKey)) state.expandedStepMatches.delete(stepMatchKey);
+					else state.expandedStepMatches.add(stepMatchKey);
+					rerenderVisibleResults();
+				});
+				topRow.appendChild(stepToggleButton);
+			}
+			item.appendChild(topRow);
+			const excerpt = document.createElement("div");
+			excerpt.className = "result-match result-match--selectable";
+			excerpt.style.setProperty("--step-preview-lines", String(STEP_PREVIEW_MAX_LINES));
+			if (canToggleStep) {
+				excerpt.classList.add("result-match--collapsible");
+				excerpt.classList.toggle("is-expanded", isStepExpanded);
+			}
+			excerpt.tabIndex = 0;
+			excerpt.setAttribute("role", "button");
+			excerpt.setAttribute("aria-pressed", "false");
+			excerpt.innerHTML = match.matchHtml;
+			const selectExcerpt = () => {
+				var _state$resultsElement;
+				if (excerpt.classList.contains("is-selected")) return;
+				const selectedExcerpt = (_state$resultsElement = state.resultsElement) === null || _state$resultsElement === void 0 ? void 0 : _state$resultsElement.querySelector(".result-match--selectable.is-selected");
+				if (selectedExcerpt instanceof HTMLElement) {
+					selectedExcerpt.classList.remove("is-selected");
+					selectedExcerpt.setAttribute("aria-pressed", "false");
+				}
+				excerpt.classList.add("is-selected");
+				excerpt.setAttribute("aria-pressed", "true");
+			};
+			excerpt.addEventListener("click", (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				selectExcerpt();
+			});
+			excerpt.addEventListener("keydown", (event) => {
+				if (event.key !== "Enter" && event.key !== " ") return;
+				event.preventDefault();
+				selectExcerpt();
+			});
+			item.appendChild(excerpt);
+		} else {
+			const value = document.createElement("div");
+			value.className = "result-inline-match";
+			value.innerHTML = match.matchHtml;
+			topRow.appendChild(value);
+			item.appendChild(topRow);
+		}
+		items.appendChild(item);
+	}
+	body.appendChild(items);
+	article.appendChild(body);
+	const syncCollapsedState = () => {
+		const collapsed = state.collapsedResults.has(entry.scriptId);
+		article.classList.toggle("is-collapsed", collapsed);
+		body.hidden = collapsed;
+		toggleButton.textContent = collapsed ? "Show" : "Hide";
+		toggleButton.setAttribute("aria-expanded", String(!collapsed));
+	};
+	toggleButton.addEventListener("click", () => {
+		if (state.collapsedResults.has(entry.scriptId)) state.collapsedResults.delete(entry.scriptId);
+		else state.collapsedResults.add(entry.scriptId);
+		syncCollapsedState();
+		updateToggleAllButton();
+	});
+	syncCollapsedState();
+	return article;
+};
+var DISPLAY_MODE_KEY = "mbsSearchDisplayMode";
+var loadDisplayMode = () => {
+	try {
+		return localStorage.getItem(DISPLAY_MODE_KEY) === "original" ? "original" : "table";
+	} catch (e) { return "table"; }
+};
+var saveDisplayMode = (mode) => {
+	try { localStorage.setItem(DISPLAY_MODE_KEY, mode); } catch (e) {}
+};
+var applyDisplayModeClass = () => {
+	document.body.classList.remove("display-mode-table", "display-mode-original");
+	document.body.classList.add("display-mode-" + state.displayMode);
+};
+var renderResultGroup = (entry, groupIndex = 0) => {
+	return state.displayMode === "original"
+		? renderResultGroupOriginal(entry)
+		: renderResultGroupTable(entry);
 };
 var renderResults = (reset = false) => {
 	if (!state.resultsElement || !state.loadMoreButton) return;
@@ -3277,6 +3431,8 @@ var mountScriptSearchApp = (rootElement) => {
 	var _state$caseSensitiveC;
 	state.root = rootElement;
 	state.root.dataset.version = state.version;
+	state.displayMode = loadDisplayMode();
+	applyDisplayModeClass();
 	state.root.innerHTML = `
     <main class="app-shell">
       <section class="controls-shell">
@@ -3328,6 +3484,10 @@ var mountScriptSearchApp = (rootElement) => {
               <label class="case-sensitive-option">
                   <input class="case-sensitive-checkbox" data-close-popover-on-click="true" type="checkbox"${state.caseSensitive ? " checked" : ""} />
                   <span>Case-sensitive search</span>
+                </label>
+                <label class="case-sensitive-option">
+                  <input class="display-mode-checkbox" type="checkbox"${state.displayMode === "table" ? " checked" : ""} />
+                  <span>Compact table view</span>
                 </label>
               </div>
               <div class="controls-popover-separator" aria-hidden="true"></div>
@@ -3448,6 +3608,13 @@ var mountScriptSearchApp = (rootElement) => {
 	});
 	(_state$caseSensitiveC = state.caseSensitiveCheckbox) === null || _state$caseSensitiveC === void 0 || _state$caseSensitiveC.addEventListener("change", (event) => {
 		setCaseSensitive(Boolean(event.target.checked));
+	});
+	const displayModeCheckbox = state.root.querySelector(".display-mode-checkbox");
+	if (displayModeCheckbox) displayModeCheckbox.addEventListener("change", (event) => {
+		state.displayMode = event.target.checked ? "table" : "original";
+		saveDisplayMode(state.displayMode);
+		applyDisplayModeClass();
+		rerenderVisibleResults();
 	});
 	for (const button of state.searchLogicButtons) button.addEventListener("click", () => {
 		setSearchLogic(button.dataset.searchLogic || "exact");
@@ -4440,20 +4607,21 @@ mark {
     width: 100%;
   }
 }
-/* Flat-row results table overrides */
-:root {
-  --bg: #ffffff !important;
+/* Flat-row results table overrides (only when body has display-mode-table) */
+body:not(.display-mode-table) .results-header {
+  display: none;
 }
-body {
-  background-color: #ffffff !important;
+body.display-mode-table {
+  --bg: #ffffff;
+  background-color: #ffffff;
 }
-.app-shell {
+body.display-mode-table .app-shell {
   width: 100%;
   max-width: none;
   margin: 0;
   padding: 0 0 24px;
 }
-.controls-shell {
+body.display-mode-table .controls-shell {
   width: 100%;
   left: 0;
   transform: none;
@@ -4461,22 +4629,22 @@ body {
   background: #ffffff;
   box-shadow: 0 1px 0 #d8d8d8;
 }
-.controls-shell::after {
+body.display-mode-table .controls-shell::after {
   display: none;
 }
-.results-shell {
+body.display-mode-table .results-shell {
   padding-top: var(--controls-height);
   padding-left: 0;
   padding-right: 0;
   gap: 0;
   --col-line-width: 50px;
 }
-.results-list {
+body.display-mode-table .results-list {
   display: block;
   gap: 0;
   background: #ffffff;
 }
-.results-header {
+body.display-mode-table .results-header {
   position: sticky;
   top: var(--controls-height);
   z-index: 5;
@@ -4492,13 +4660,13 @@ body {
   letter-spacing: 0.04em;
   color: #555;
 }
-.results-header .rcell {
+body.display-mode-table .results-header .rcell {
   padding: 6px 8px;
 }
-.result-rows {
+body.display-mode-table .result-rows {
   display: block;
 }
-.group-header {
+body.display-mode-table .group-header {
   display: grid;
   grid-template-columns: 1.2em 1fr;
   align-items: center;
@@ -4510,7 +4678,7 @@ body {
   font-size: 13px;
   font-weight: 700;
 }
-.group-toggle {
+body.display-mode-table .group-toggle {
   border: 0;
   background: transparent;
   cursor: pointer;
@@ -4524,27 +4692,27 @@ body {
   transition: transform 0.15s ease;
   line-height: 1;
 }
-.group-header:not(.is-collapsed) .group-toggle {
+body.display-mode-table .group-header:not(.is-collapsed) .group-toggle {
   transform: rotate(90deg);
 }
-.group-name {
+body.display-mode-table .group-name {
   color: var(--text);
   text-decoration: none;
   font-weight: 700;
 }
-.group-name:hover {
+body.display-mode-table .group-name:hover {
   text-decoration: underline;
 }
-.group-name mark {
+body.display-mode-table .group-name mark {
   background: yellow;
   color: inherit;
   padding: 0;
   border: 0;
 }
-.group-body[hidden] {
+body.display-mode-table .group-body[hidden] {
   display: none;
 }
-.result-row {
+body.display-mode-table .result-row {
   display: grid;
   grid-template-columns: var(--col-line-width) 1fr;
   align-items: baseline;
@@ -4558,29 +4726,29 @@ body {
   background: #ffffff;
   border-bottom: 1px solid #e5e5e5;
 }
-.result-row:hover {
+body.display-mode-table .result-row:hover {
   text-decoration: underline;
 }
-.result-row.is-disabled {
+body.display-mode-table .result-row.is-disabled {
   opacity: 0.45;
 }
-.rcell {
+body.display-mode-table .rcell {
   position: relative;
   min-width: 0;
   padding: 0 8px;
   background: transparent;
 }
-.rcell-line {
+body.display-mode-table .rcell-line {
   text-align: right;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rcell-step {
+body.display-mode-table .rcell-step {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.rcol-resizer {
+body.display-mode-table .rcol-resizer {
   position: absolute;
   top: 0;
   right: -1px;
@@ -4591,12 +4759,12 @@ body {
   user-select: none;
   border-right: 1px solid #c4c4c4;
 }
-.rcol-resizer:hover,
-.rcol-resizer:active {
+body.display-mode-table .rcol-resizer:hover,
+body.display-mode-table .rcol-resizer:active {
   border-right-color: #555;
   background: rgba(0, 0, 0, 0.05);
 }
-.result-row mark {
+body.display-mode-table .result-row mark {
   background: yellow;
   color: inherit;
   padding: 0;
