@@ -1,0 +1,12 @@
+# Ignore everything by default.
+# Whitelist specific files below with `!path/to/file` lines.
+# Note: to whitelist a file inside a directory, you must first un-ignore
+# the directory itself, e.g.:
+#   !SomePlugin.fmplugin/
+#   SomePlugin.fmplugin/*
+#   !SomePlugin.fmplugin/Contents/Info.plist
+
+*
+
+# Always track the gitignore itself
+!.gitignore
