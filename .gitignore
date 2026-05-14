@@ -10,3 +10,12 @@
 
 # Always track the gitignore itself
 !.gitignore
+
+# Whitelisted files
+!MBS.fmplugin/
+MBS.fmplugin/*
+!MBS.fmplugin/Contents/
+MBS.fmplugin/Contents/*
+!MBS.fmplugin/Contents/Resources/
+MBS.fmplugin/Contents/Resources/*
+!MBS.fmplugin/Contents/Resources/search.html

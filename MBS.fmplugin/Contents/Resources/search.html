@@ -1,0 +1,4480 @@
+<!DOCTYPE html><html lang="en"><head><meta name="description" content="MBS Script Search"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MBS Script Search</title><script type="module" crossorigin>//#region node_modules/minisearch/dist/es/index.js
+/** @ignore */
+var ENTRIES = "ENTRIES";
+/** @ignore */
+var KEYS = "KEYS";
+/** @ignore */
+var VALUES = "VALUES";
+/** @ignore */
+var LEAF = "";
+/**
+* @private
+*/
+var TreeIterator = class {
+	constructor(set, type) {
+		const node = set._tree;
+		const keys = Array.from(node.keys());
+		this.set = set;
+		this._type = type;
+		this._path = keys.length > 0 ? [{
+			node,
+			keys
+		}] : [];
+	}
+	next() {
+		const value = this.dive();
+		this.backtrack();
+		return value;
+	}
+	dive() {
+		if (this._path.length === 0) return {
+			done: true,
+			value: void 0
+		};
+		const { node, keys } = last$1(this._path);
+		if (last$1(keys) === LEAF) return {
+			done: false,
+			value: this.result()
+		};
+		const child = node.get(last$1(keys));
+		this._path.push({
+			node: child,
+			keys: Array.from(child.keys())
+		});
+		return this.dive();
+	}
+	backtrack() {
+		if (this._path.length === 0) return;
+		const keys = last$1(this._path).keys;
+		keys.pop();
+		if (keys.length > 0) return;
+		this._path.pop();
+		this.backtrack();
+	}
+	key() {
+		return this.set._prefix + this._path.map(({ keys }) => last$1(keys)).filter((key) => key !== LEAF).join("");
+	}
+	value() {
+		return last$1(this._path).node.get(LEAF);
+	}
+	result() {
+		switch (this._type) {
+			case VALUES: return this.value();
+			case KEYS: return this.key();
+			default: return [this.key(), this.value()];
+		}
+	}
+	[Symbol.iterator]() {
+		return this;
+	}
+};
+var last$1 = (array) => {
+	return array[array.length - 1];
+};
+/**
+* @ignore
+*/
+var fuzzySearch = (node, query, maxDistance) => {
+	const results = /* @__PURE__ */ new Map();
+	if (query === void 0) return results;
+	const n = query.length + 1;
+	const m = n + maxDistance;
+	const matrix = new Uint8Array(m * n).fill(maxDistance + 1);
+	for (let j = 0; j < n; ++j) matrix[j] = j;
+	for (let i = 1; i < m; ++i) matrix[i * n] = i;
+	recurse(node, query, maxDistance, results, matrix, 1, n, "");
+	return results;
+};
+var recurse = (node, query, maxDistance, results, matrix, m, n, prefix) => {
+	const offset = m * n;
+	key: for (const key of node.keys()) if (key === LEAF) {
+		const distance = matrix[offset - 1];
+		if (distance <= maxDistance) results.set(prefix, [node.get(key), distance]);
+	} else {
+		let i = m;
+		for (let pos = 0; pos < key.length; ++pos, ++i) {
+			const char = key[pos];
+			const thisRowOffset = n * i;
+			const prevRowOffset = thisRowOffset - n;
+			let minDistance = matrix[thisRowOffset];
+			const jmin = Math.max(0, i - maxDistance - 1);
+			const jmax = Math.min(n - 1, i + maxDistance);
+			for (let j = jmin; j < jmax; ++j) {
+				const different = char !== query[j];
+				const rpl = matrix[prevRowOffset + j] + +different;
+				const del = matrix[prevRowOffset + j + 1] + 1;
+				const ins = matrix[thisRowOffset + j] + 1;
+				const dist = matrix[thisRowOffset + j + 1] = Math.min(rpl, del, ins);
+				if (dist < minDistance) minDistance = dist;
+			}
+			if (minDistance > maxDistance) continue key;
+		}
+		recurse(node.get(key), query, maxDistance, results, matrix, i, n, prefix + key);
+	}
+};
+/**
+* A class implementing the same interface as a standard JavaScript
+* [`Map`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map)
+* with string keys, but adding support for efficiently searching entries with
+* prefix or fuzzy search. This class is used internally by {@link MiniSearch}
+* as the inverted index data structure. The implementation is a radix tree
+* (compressed prefix tree).
+*
+* Since this class can be of general utility beyond _MiniSearch_, it is
+* exported by the `minisearch` package and can be imported (or required) as
+* `minisearch/SearchableMap`.
+*
+* @typeParam T  The type of the values stored in the map.
+*/
+var SearchableMap = class SearchableMap {
+	/**
+	* The constructor is normally called without arguments, creating an empty
+	* map. In order to create a {@link SearchableMap} from an iterable or from an
+	* object, check {@link SearchableMap.from} and {@link
+	* SearchableMap.fromObject}.
+	*
+	* The constructor arguments are for internal use, when creating derived
+	* mutable views of a map at a prefix.
+	*/
+	constructor(tree = /* @__PURE__ */ new Map(), prefix = "") {
+		this._size = void 0;
+		this._tree = tree;
+		this._prefix = prefix;
+	}
+	/**
+	* Creates and returns a mutable view of this {@link SearchableMap},
+	* containing only entries that share the given prefix.
+	*
+	* ### Usage:
+	*
+	* ```javascript
+	* let map = new SearchableMap()
+	* map.set("unicorn", 1)
+	* map.set("universe", 2)
+	* map.set("university", 3)
+	* map.set("unique", 4)
+	* map.set("hello", 5)
+	*
+	* let uni = map.atPrefix("uni")
+	* uni.get("unique") // => 4
+	* uni.get("unicorn") // => 1
+	* uni.get("hello") // => undefined
+	*
+	* let univer = map.atPrefix("univer")
+	* univer.get("unique") // => undefined
+	* univer.get("universe") // => 2
+	* univer.get("university") // => 3
+	* ```
+	*
+	* @param prefix  The prefix
+	* @return A {@link SearchableMap} representing a mutable view of the original
+	* Map at the given prefix
+	*/
+	atPrefix(prefix) {
+		if (!prefix.startsWith(this._prefix)) throw new Error("Mismatched prefix");
+		const [node, path] = trackDown(this._tree, prefix.slice(this._prefix.length));
+		if (node === void 0) {
+			const [parentNode, key] = last(path);
+			for (const k of parentNode.keys()) if (k !== LEAF && k.startsWith(key)) {
+				const node = /* @__PURE__ */ new Map();
+				node.set(k.slice(key.length), parentNode.get(k));
+				return new SearchableMap(node, prefix);
+			}
+		}
+		return new SearchableMap(node, prefix);
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/clear
+	*/
+	clear() {
+		this._size = void 0;
+		this._tree.clear();
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/delete
+	* @param key  Key to delete
+	*/
+	delete(key) {
+		this._size = void 0;
+		return remove(this._tree, key);
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/entries
+	* @return An iterator iterating through `[key, value]` entries.
+	*/
+	entries() {
+		return new TreeIterator(this, ENTRIES);
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/forEach
+	* @param fn  Iteration function
+	*/
+	forEach(fn) {
+		for (const [key, value] of this) fn(key, value, this);
+	}
+	/**
+	* Returns a Map of all the entries that have a key within the given edit
+	* distance from the search key. The keys of the returned Map are the matching
+	* keys, while the values are two-element arrays where the first element is
+	* the value associated to the key, and the second is the edit distance of the
+	* key to the search key.
+	*
+	* ### Usage:
+	*
+	* ```javascript
+	* let map = new SearchableMap()
+	* map.set('hello', 'world')
+	* map.set('hell', 'yeah')
+	* map.set('ciao', 'mondo')
+	*
+	* // Get all entries that match the key 'hallo' with a maximum edit distance of 2
+	* map.fuzzyGet('hallo', 2)
+	* // => Map(2) { 'hello' => ['world', 1], 'hell' => ['yeah', 2] }
+	*
+	* // In the example, the "hello" key has value "world" and edit distance of 1
+	* // (change "e" to "a"), the key "hell" has value "yeah" and edit distance of 2
+	* // (change "e" to "a", delete "o")
+	* ```
+	*
+	* @param key  The search key
+	* @param maxEditDistance  The maximum edit distance (Levenshtein)
+	* @return A Map of the matching keys to their value and edit distance
+	*/
+	fuzzyGet(key, maxEditDistance) {
+		return fuzzySearch(this._tree, key, maxEditDistance);
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/get
+	* @param key  Key to get
+	* @return Value associated to the key, or `undefined` if the key is not
+	* found.
+	*/
+	get(key) {
+		const node = lookup(this._tree, key);
+		return node !== void 0 ? node.get(LEAF) : void 0;
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/has
+	* @param key  Key
+	* @return True if the key is in the map, false otherwise
+	*/
+	has(key) {
+		const node = lookup(this._tree, key);
+		return node !== void 0 && node.has(LEAF);
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/keys
+	* @return An `Iterable` iterating through keys
+	*/
+	keys() {
+		return new TreeIterator(this, KEYS);
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/set
+	* @param key  Key to set
+	* @param value  Value to associate to the key
+	* @return The {@link SearchableMap} itself, to allow chaining
+	*/
+	set(key, value) {
+		if (typeof key !== "string") throw new Error("key must be a string");
+		this._size = void 0;
+		createPath(this._tree, key).set(LEAF, value);
+		return this;
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/size
+	*/
+	get size() {
+		if (this._size) return this._size;
+		/** @ignore */
+		this._size = 0;
+		const iter = this.entries();
+		while (!iter.next().done) this._size += 1;
+		return this._size;
+	}
+	/**
+	* Updates the value at the given key using the provided function. The function
+	* is called with the current value at the key, and its return value is used as
+	* the new value to be set.
+	*
+	* ### Example:
+	*
+	* ```javascript
+	* // Increment the current value by one
+	* searchableMap.update('somekey', (currentValue) => currentValue == null ? 0 : currentValue + 1)
+	* ```
+	*
+	* If the value at the given key is or will be an object, it might not require
+	* re-assignment. In that case it is better to use `fetch()`, because it is
+	* faster.
+	*
+	* @param key  The key to update
+	* @param fn  The function used to compute the new value from the current one
+	* @return The {@link SearchableMap} itself, to allow chaining
+	*/
+	update(key, fn) {
+		if (typeof key !== "string") throw new Error("key must be a string");
+		this._size = void 0;
+		const node = createPath(this._tree, key);
+		node.set(LEAF, fn(node.get(LEAF)));
+		return this;
+	}
+	/**
+	* Fetches the value of the given key. If the value does not exist, calls the
+	* given function to create a new value, which is inserted at the given key
+	* and subsequently returned.
+	*
+	* ### Example:
+	*
+	* ```javascript
+	* const map = searchableMap.fetch('somekey', () => new Map())
+	* map.set('foo', 'bar')
+	* ```
+	*
+	* @param key  The key to update
+	* @param initial  A function that creates a new value if the key does not exist
+	* @return The existing or new value at the given key
+	*/
+	fetch(key, initial) {
+		if (typeof key !== "string") throw new Error("key must be a string");
+		this._size = void 0;
+		const node = createPath(this._tree, key);
+		let value = node.get(LEAF);
+		if (value === void 0) node.set(LEAF, value = initial());
+		return value;
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/values
+	* @return An `Iterable` iterating through values.
+	*/
+	values() {
+		return new TreeIterator(this, VALUES);
+	}
+	/**
+	* @see https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map/@@iterator
+	*/
+	[Symbol.iterator]() {
+		return this.entries();
+	}
+	/**
+	* Creates a {@link SearchableMap} from an `Iterable` of entries
+	*
+	* @param entries  Entries to be inserted in the {@link SearchableMap}
+	* @return A new {@link SearchableMap} with the given entries
+	*/
+	static from(entries) {
+		const tree = new SearchableMap();
+		for (const [key, value] of entries) tree.set(key, value);
+		return tree;
+	}
+	/**
+	* Creates a {@link SearchableMap} from the iterable properties of a JavaScript object
+	*
+	* @param object  Object of entries for the {@link SearchableMap}
+	* @return A new {@link SearchableMap} with the given entries
+	*/
+	static fromObject(object) {
+		return SearchableMap.from(Object.entries(object));
+	}
+};
+var trackDown = (tree, key, path = []) => {
+	if (key.length === 0 || tree == null) return [tree, path];
+	for (const k of tree.keys()) if (k !== LEAF && key.startsWith(k)) {
+		path.push([tree, k]);
+		return trackDown(tree.get(k), key.slice(k.length), path);
+	}
+	path.push([tree, key]);
+	return trackDown(void 0, "", path);
+};
+var lookup = (tree, key) => {
+	if (key.length === 0 || tree == null) return tree;
+	for (const k of tree.keys()) if (k !== LEAF && key.startsWith(k)) return lookup(tree.get(k), key.slice(k.length));
+};
+var createPath = (node, key) => {
+	const keyLength = key.length;
+	outer: for (let pos = 0; node && pos < keyLength;) {
+		for (const k of node.keys()) if (k !== LEAF && key[pos] === k[0]) {
+			const len = Math.min(keyLength - pos, k.length);
+			let offset = 1;
+			while (offset < len && key[pos + offset] === k[offset]) ++offset;
+			const child = node.get(k);
+			if (offset === k.length) node = child;
+			else {
+				const intermediate = /* @__PURE__ */ new Map();
+				intermediate.set(k.slice(offset), child);
+				node.set(key.slice(pos, pos + offset), intermediate);
+				node.delete(k);
+				node = intermediate;
+			}
+			pos += offset;
+			continue outer;
+		}
+		const child = /* @__PURE__ */ new Map();
+		node.set(key.slice(pos), child);
+		return child;
+	}
+	return node;
+};
+var remove = (tree, key) => {
+	const [node, path] = trackDown(tree, key);
+	if (node === void 0) return;
+	node.delete(LEAF);
+	if (node.size === 0) cleanup(path);
+	else if (node.size === 1) {
+		const [key, value] = node.entries().next().value;
+		merge(path, key, value);
+	}
+};
+var cleanup = (path) => {
+	if (path.length === 0) return;
+	const [node, key] = last(path);
+	node.delete(key);
+	if (node.size === 0) cleanup(path.slice(0, -1));
+	else if (node.size === 1) {
+		const [key, value] = node.entries().next().value;
+		if (key !== LEAF) merge(path.slice(0, -1), key, value);
+	}
+};
+var merge = (path, key, value) => {
+	if (path.length === 0) return;
+	const [node, nodeKey] = last(path);
+	node.set(nodeKey + key, value);
+	node.delete(nodeKey);
+};
+var last = (array) => {
+	return array[array.length - 1];
+};
+var OR = "or";
+var AND = "and";
+var AND_NOT = "and_not";
+/**
+* {@link MiniSearch} is the main entrypoint class, implementing a full-text
+* search engine in memory.
+*
+* @typeParam T  The type of the documents being indexed.
+*
+* ### Basic example:
+*
+* ```javascript
+* const documents = [
+*   {
+*     id: 1,
+*     title: 'Moby Dick',
+*     text: 'Call me Ishmael. Some years ago...',
+*     category: 'fiction'
+*   },
+*   {
+*     id: 2,
+*     title: 'Zen and the Art of Motorcycle Maintenance',
+*     text: 'I can see by my watch...',
+*     category: 'fiction'
+*   },
+*   {
+*     id: 3,
+*     title: 'Neuromancer',
+*     text: 'The sky above the port was...',
+*     category: 'fiction'
+*   },
+*   {
+*     id: 4,
+*     title: 'Zen and the Art of Archery',
+*     text: 'At first sight it must seem...',
+*     category: 'non-fiction'
+*   },
+*   // ...and more
+* ]
+*
+* // Create a search engine that indexes the 'title' and 'text' fields for
+* // full-text search. Search results will include 'title' and 'category' (plus the
+* // id field, that is always stored and returned)
+* const miniSearch = new MiniSearch({
+*   fields: ['title', 'text'],
+*   storeFields: ['title', 'category']
+* })
+*
+* // Add documents to the index
+* miniSearch.addAll(documents)
+*
+* // Search for documents:
+* let results = miniSearch.search('zen art motorcycle')
+* // => [
+* //   { id: 2, title: 'Zen and the Art of Motorcycle Maintenance', category: 'fiction', score: 2.77258 },
+* //   { id: 4, title: 'Zen and the Art of Archery', category: 'non-fiction', score: 1.38629 }
+* // ]
+* ```
+*/
+var MiniSearch = class MiniSearch {
+	/**
+	* @param options  Configuration options
+	*
+	* ### Examples:
+	*
+	* ```javascript
+	* // Create a search engine that indexes the 'title' and 'text' fields of your
+	* // documents:
+	* const miniSearch = new MiniSearch({ fields: ['title', 'text'] })
+	* ```
+	*
+	* ### ID Field:
+	*
+	* ```javascript
+	* // Your documents are assumed to include a unique 'id' field, but if you want
+	* // to use a different field for document identification, you can set the
+	* // 'idField' option:
+	* const miniSearch = new MiniSearch({ idField: 'key', fields: ['title', 'text'] })
+	* ```
+	*
+	* ### Options and defaults:
+	*
+	* ```javascript
+	* // The full set of options (here with their default value) is:
+	* const miniSearch = new MiniSearch({
+	*   // idField: field that uniquely identifies a document
+	*   idField: 'id',
+	*
+	*   // extractField: function used to get the value of a field in a document.
+	*   // By default, it assumes the document is a flat object with field names as
+	*   // property keys and field values as string property values, but custom logic
+	*   // can be implemented by setting this option to a custom extractor function.
+	*   extractField: (document, fieldName) => document[fieldName],
+	*
+	*   // tokenize: function used to split fields into individual terms. By
+	*   // default, it is also used to tokenize search queries, unless a specific
+	*   // `tokenize` search option is supplied. When tokenizing an indexed field,
+	*   // the field name is passed as the second argument.
+	*   tokenize: (string, _fieldName) => string.split(SPACE_OR_PUNCTUATION),
+	*
+	*   // processTerm: function used to process each tokenized term before
+	*   // indexing. It can be used for stemming and normalization. Return a falsy
+	*   // value in order to discard a term. By default, it is also used to process
+	*   // search queries, unless a specific `processTerm` option is supplied as a
+	*   // search option. When processing a term from a indexed field, the field
+	*   // name is passed as the second argument.
+	*   processTerm: (term, _fieldName) => term.toLowerCase(),
+	*
+	*   // searchOptions: default search options, see the `search` method for
+	*   // details
+	*   searchOptions: undefined,
+	*
+	*   // fields: document fields to be indexed. Mandatory, but not set by default
+	*   fields: undefined
+	*
+	*   // storeFields: document fields to be stored and returned as part of the
+	*   // search results.
+	*   storeFields: []
+	* })
+	* ```
+	*/
+	constructor(options) {
+		if ((options === null || options === void 0 ? void 0 : options.fields) == null) throw new Error("MiniSearch: option \"fields\" must be provided");
+		const autoVacuum = options.autoVacuum == null || options.autoVacuum === true ? defaultAutoVacuumOptions : options.autoVacuum;
+		this._options = {
+			...defaultOptions,
+			...options,
+			autoVacuum,
+			searchOptions: {
+				...defaultSearchOptions,
+				...options.searchOptions || {}
+			},
+			autoSuggestOptions: {
+				...defaultAutoSuggestOptions,
+				...options.autoSuggestOptions || {}
+			}
+		};
+		this._index = new SearchableMap();
+		this._documentCount = 0;
+		this._documentIds = /* @__PURE__ */ new Map();
+		this._idToShortId = /* @__PURE__ */ new Map();
+		this._fieldIds = {};
+		this._fieldLength = /* @__PURE__ */ new Map();
+		this._avgFieldLength = [];
+		this._nextId = 0;
+		this._storedFields = /* @__PURE__ */ new Map();
+		this._dirtCount = 0;
+		this._currentVacuum = null;
+		this._enqueuedVacuum = null;
+		this._enqueuedVacuumConditions = defaultVacuumConditions;
+		this.addFields(this._options.fields);
+	}
+	/**
+	* Adds a document to the index
+	*
+	* @param document  The document to be indexed
+	*/
+	add(document) {
+		const { extractField, stringifyField, tokenize, processTerm, fields, idField } = this._options;
+		const id = extractField(document, idField);
+		if (id == null) throw new Error(`MiniSearch: document does not have ID field "${idField}"`);
+		if (this._idToShortId.has(id)) throw new Error(`MiniSearch: duplicate ID ${id}`);
+		const shortDocumentId = this.addDocumentId(id);
+		this.saveStoredFields(shortDocumentId, document);
+		for (const field of fields) {
+			const fieldValue = extractField(document, field);
+			if (fieldValue == null) continue;
+			const tokens = tokenize(stringifyField(fieldValue, field), field);
+			const fieldId = this._fieldIds[field];
+			const uniqueTerms = new Set(tokens).size;
+			this.addFieldLength(shortDocumentId, fieldId, this._documentCount - 1, uniqueTerms);
+			for (const term of tokens) {
+				const processedTerm = processTerm(term, field);
+				if (Array.isArray(processedTerm)) for (const t of processedTerm) this.addTerm(fieldId, shortDocumentId, t);
+				else if (processedTerm) this.addTerm(fieldId, shortDocumentId, processedTerm);
+			}
+		}
+	}
+	/**
+	* Adds all the given documents to the index
+	*
+	* @param documents  An array of documents to be indexed
+	*/
+	addAll(documents) {
+		for (const document of documents) this.add(document);
+	}
+	/**
+	* Adds all the given documents to the index asynchronously.
+	*
+	* Returns a promise that resolves (to `undefined`) when the indexing is done.
+	* This method is useful when index many documents, to avoid blocking the main
+	* thread. The indexing is performed asynchronously and in chunks.
+	*
+	* @param documents  An array of documents to be indexed
+	* @param options  Configuration options
+	* @return A promise resolving to `undefined` when the indexing is done
+	*/
+	addAllAsync(documents, options = {}) {
+		const { chunkSize = 10 } = options;
+		const acc = {
+			chunk: [],
+			promise: Promise.resolve()
+		};
+		const { chunk, promise } = documents.reduce(({ chunk, promise }, document, i) => {
+			chunk.push(document);
+			if ((i + 1) % chunkSize === 0) return {
+				chunk: [],
+				promise: promise.then(() => new Promise((resolve) => setTimeout(resolve, 0))).then(() => this.addAll(chunk))
+			};
+			else return {
+				chunk,
+				promise
+			};
+		}, acc);
+		return promise.then(() => this.addAll(chunk));
+	}
+	/**
+	* Removes the given document from the index.
+	*
+	* The document to remove must NOT have changed between indexing and removal,
+	* otherwise the index will be corrupted.
+	*
+	* This method requires passing the full document to be removed (not just the
+	* ID), and immediately removes the document from the inverted index, allowing
+	* memory to be released. A convenient alternative is {@link
+	* MiniSearch#discard}, which needs only the document ID, and has the same
+	* visible effect, but delays cleaning up the index until the next vacuuming.
+	*
+	* @param document  The document to be removed
+	*/
+	remove(document) {
+		const { tokenize, processTerm, extractField, stringifyField, fields, idField } = this._options;
+		const id = extractField(document, idField);
+		if (id == null) throw new Error(`MiniSearch: document does not have ID field "${idField}"`);
+		const shortId = this._idToShortId.get(id);
+		if (shortId == null) throw new Error(`MiniSearch: cannot remove document with ID ${id}: it is not in the index`);
+		for (const field of fields) {
+			const fieldValue = extractField(document, field);
+			if (fieldValue == null) continue;
+			const tokens = tokenize(stringifyField(fieldValue, field), field);
+			const fieldId = this._fieldIds[field];
+			const uniqueTerms = new Set(tokens).size;
+			this.removeFieldLength(shortId, fieldId, this._documentCount, uniqueTerms);
+			for (const term of tokens) {
+				const processedTerm = processTerm(term, field);
+				if (Array.isArray(processedTerm)) for (const t of processedTerm) this.removeTerm(fieldId, shortId, t);
+				else if (processedTerm) this.removeTerm(fieldId, shortId, processedTerm);
+			}
+		}
+		this._storedFields.delete(shortId);
+		this._documentIds.delete(shortId);
+		this._idToShortId.delete(id);
+		this._fieldLength.delete(shortId);
+		this._documentCount -= 1;
+	}
+	/**
+	* Removes all the given documents from the index. If called with no arguments,
+	* it removes _all_ documents from the index.
+	*
+	* @param documents  The documents to be removed. If this argument is omitted,
+	* all documents are removed. Note that, for removing all documents, it is
+	* more efficient to call this method with no arguments than to pass all
+	* documents.
+	*/
+	removeAll(documents) {
+		if (documents) for (const document of documents) this.remove(document);
+		else if (arguments.length > 0) throw new Error("Expected documents to be present. Omit the argument to remove all documents.");
+		else {
+			this._index = new SearchableMap();
+			this._documentCount = 0;
+			this._documentIds = /* @__PURE__ */ new Map();
+			this._idToShortId = /* @__PURE__ */ new Map();
+			this._fieldLength = /* @__PURE__ */ new Map();
+			this._avgFieldLength = [];
+			this._storedFields = /* @__PURE__ */ new Map();
+			this._nextId = 0;
+		}
+	}
+	/**
+	* Discards the document with the given ID, so it won't appear in search results
+	*
+	* It has the same visible effect of {@link MiniSearch.remove} (both cause the
+	* document to stop appearing in searches), but a different effect on the
+	* internal data structures:
+	*
+	*   - {@link MiniSearch#remove} requires passing the full document to be
+	*   removed as argument, and removes it from the inverted index immediately.
+	*
+	*   - {@link MiniSearch#discard} instead only needs the document ID, and
+	*   works by marking the current version of the document as discarded, so it
+	*   is immediately ignored by searches. This is faster and more convenient
+	*   than {@link MiniSearch#remove}, but the index is not immediately
+	*   modified. To take care of that, vacuuming is performed after a certain
+	*   number of documents are discarded, cleaning up the index and allowing
+	*   memory to be released.
+	*
+	* After discarding a document, it is possible to re-add a new version, and
+	* only the new version will appear in searches. In other words, discarding
+	* and re-adding a document works exactly like removing and re-adding it. The
+	* {@link MiniSearch.replace} method can also be used to replace a document
+	* with a new version.
+	*
+	* #### Details about vacuuming
+	*
+	* Repetite calls to this method would leave obsolete document references in
+	* the index, invisible to searches. Two mechanisms take care of cleaning up:
+	* clean up during search, and vacuuming.
+	*
+	*   - Upon search, whenever a discarded ID is found (and ignored for the
+	*   results), references to the discarded document are removed from the
+	*   inverted index entries for the search terms. This ensures that subsequent
+	*   searches for the same terms do not need to skip these obsolete references
+	*   again.
+	*
+	*   - In addition, vacuuming is performed automatically by default (see the
+	*   `autoVacuum` field in {@link Options}) after a certain number of
+	*   documents are discarded. Vacuuming traverses all terms in the index,
+	*   cleaning up all references to discarded documents. Vacuuming can also be
+	*   triggered manually by calling {@link MiniSearch#vacuum}.
+	*
+	* @param id  The ID of the document to be discarded
+	*/
+	discard(id) {
+		const shortId = this._idToShortId.get(id);
+		if (shortId == null) throw new Error(`MiniSearch: cannot discard document with ID ${id}: it is not in the index`);
+		this._idToShortId.delete(id);
+		this._documentIds.delete(shortId);
+		this._storedFields.delete(shortId);
+		(this._fieldLength.get(shortId) || []).forEach((fieldLength, fieldId) => {
+			this.removeFieldLength(shortId, fieldId, this._documentCount, fieldLength);
+		});
+		this._fieldLength.delete(shortId);
+		this._documentCount -= 1;
+		this._dirtCount += 1;
+		this.maybeAutoVacuum();
+	}
+	maybeAutoVacuum() {
+		if (this._options.autoVacuum === false) return;
+		const { minDirtFactor, minDirtCount, batchSize, batchWait } = this._options.autoVacuum;
+		this.conditionalVacuum({
+			batchSize,
+			batchWait
+		}, {
+			minDirtCount,
+			minDirtFactor
+		});
+	}
+	/**
+	* Discards the documents with the given IDs, so they won't appear in search
+	* results
+	*
+	* It is equivalent to calling {@link MiniSearch#discard} for all the given
+	* IDs, but with the optimization of triggering at most one automatic
+	* vacuuming at the end.
+	*
+	* Note: to remove all documents from the index, it is faster and more
+	* convenient to call {@link MiniSearch.removeAll} with no argument, instead
+	* of passing all IDs to this method.
+	*/
+	discardAll(ids) {
+		const autoVacuum = this._options.autoVacuum;
+		try {
+			this._options.autoVacuum = false;
+			for (const id of ids) this.discard(id);
+		} finally {
+			this._options.autoVacuum = autoVacuum;
+		}
+		this.maybeAutoVacuum();
+	}
+	/**
+	* It replaces an existing document with the given updated version
+	*
+	* It works by discarding the current version and adding the updated one, so
+	* it is functionally equivalent to calling {@link MiniSearch#discard}
+	* followed by {@link MiniSearch#add}. The ID of the updated document should
+	* be the same as the original one.
+	*
+	* Since it uses {@link MiniSearch#discard} internally, this method relies on
+	* vacuuming to clean up obsolete document references from the index, allowing
+	* memory to be released (see {@link MiniSearch#discard}).
+	*
+	* @param updatedDocument  The updated document to replace the old version
+	* with
+	*/
+	replace(updatedDocument) {
+		const { idField, extractField } = this._options;
+		const id = extractField(updatedDocument, idField);
+		this.discard(id);
+		this.add(updatedDocument);
+	}
+	/**
+	* Triggers a manual vacuuming, cleaning up references to discarded documents
+	* from the inverted index
+	*
+	* Vacuuming is only useful for applications that use the {@link
+	* MiniSearch#discard} or {@link MiniSearch#replace} methods.
+	*
+	* By default, vacuuming is performed automatically when needed (controlled by
+	* the `autoVacuum` field in {@link Options}), so there is usually no need to
+	* call this method, unless one wants to make sure to perform vacuuming at a
+	* specific moment.
+	*
+	* Vacuuming traverses all terms in the inverted index in batches, and cleans
+	* up references to discarded documents from the posting list, allowing memory
+	* to be released.
+	*
+	* The method takes an optional object as argument with the following keys:
+	*
+	*   - `batchSize`: the size of each batch (1000 by default)
+	*
+	*   - `batchWait`: the number of milliseconds to wait between batches (10 by
+	*   default)
+	*
+	* On large indexes, vacuuming could have a non-negligible cost: batching
+	* avoids blocking the thread for long, diluting this cost so that it is not
+	* negatively affecting the application. Nonetheless, this method should only
+	* be called when necessary, and relying on automatic vacuuming is usually
+	* better.
+	*
+	* It returns a promise that resolves (to undefined) when the clean up is
+	* completed. If vacuuming is already ongoing at the time this method is
+	* called, a new one is enqueued immediately after the ongoing one, and a
+	* corresponding promise is returned. However, no more than one vacuuming is
+	* enqueued on top of the ongoing one, even if this method is called more
+	* times (enqueuing multiple ones would be useless).
+	*
+	* @param options  Configuration options for the batch size and delay. See
+	* {@link VacuumOptions}.
+	*/
+	vacuum(options = {}) {
+		return this.conditionalVacuum(options);
+	}
+	conditionalVacuum(options, conditions) {
+		if (this._currentVacuum) {
+			this._enqueuedVacuumConditions = this._enqueuedVacuumConditions && conditions;
+			if (this._enqueuedVacuum != null) return this._enqueuedVacuum;
+			this._enqueuedVacuum = this._currentVacuum.then(() => {
+				const conditions = this._enqueuedVacuumConditions;
+				this._enqueuedVacuumConditions = defaultVacuumConditions;
+				return this.performVacuuming(options, conditions);
+			});
+			return this._enqueuedVacuum;
+		}
+		if (this.vacuumConditionsMet(conditions) === false) return Promise.resolve();
+		this._currentVacuum = this.performVacuuming(options);
+		return this._currentVacuum;
+	}
+	async performVacuuming(options, conditions) {
+		const initialDirtCount = this._dirtCount;
+		if (this.vacuumConditionsMet(conditions)) {
+			const batchSize = options.batchSize || defaultVacuumOptions.batchSize;
+			const batchWait = options.batchWait || defaultVacuumOptions.batchWait;
+			let i = 1;
+			for (const [term, fieldsData] of this._index) {
+				for (const [fieldId, fieldIndex] of fieldsData) for (const [shortId] of fieldIndex) {
+					if (this._documentIds.has(shortId)) continue;
+					if (fieldIndex.size <= 1) fieldsData.delete(fieldId);
+					else fieldIndex.delete(shortId);
+				}
+				if (this._index.get(term).size === 0) this._index.delete(term);
+				if (i % batchSize === 0) await new Promise((resolve) => setTimeout(resolve, batchWait));
+				i += 1;
+			}
+			this._dirtCount -= initialDirtCount;
+		}
+		await null;
+		this._currentVacuum = this._enqueuedVacuum;
+		this._enqueuedVacuum = null;
+	}
+	vacuumConditionsMet(conditions) {
+		if (conditions == null) return true;
+		let { minDirtCount, minDirtFactor } = conditions;
+		minDirtCount = minDirtCount || defaultAutoVacuumOptions.minDirtCount;
+		minDirtFactor = minDirtFactor || defaultAutoVacuumOptions.minDirtFactor;
+		return this.dirtCount >= minDirtCount && this.dirtFactor >= minDirtFactor;
+	}
+	/**
+	* Is `true` if a vacuuming operation is ongoing, `false` otherwise
+	*/
+	get isVacuuming() {
+		return this._currentVacuum != null;
+	}
+	/**
+	* The number of documents discarded since the most recent vacuuming
+	*/
+	get dirtCount() {
+		return this._dirtCount;
+	}
+	/**
+	* A number between 0 and 1 giving an indication about the proportion of
+	* documents that are discarded, and can therefore be cleaned up by vacuuming.
+	* A value close to 0 means that the index is relatively clean, while a higher
+	* value means that the index is relatively dirty, and vacuuming could release
+	* memory.
+	*/
+	get dirtFactor() {
+		return this._dirtCount / (1 + this._documentCount + this._dirtCount);
+	}
+	/**
+	* Returns `true` if a document with the given ID is present in the index and
+	* available for search, `false` otherwise
+	*
+	* @param id  The document ID
+	*/
+	has(id) {
+		return this._idToShortId.has(id);
+	}
+	/**
+	* Returns the stored fields (as configured in the `storeFields` constructor
+	* option) for the given document ID. Returns `undefined` if the document is
+	* not present in the index.
+	*
+	* @param id  The document ID
+	*/
+	getStoredFields(id) {
+		const shortId = this._idToShortId.get(id);
+		if (shortId == null) return;
+		return this._storedFields.get(shortId);
+	}
+	/**
+	* Search for documents matching the given search query.
+	*
+	* The result is a list of scored document IDs matching the query, sorted by
+	* descending score, and each including data about which terms were matched and
+	* in which fields.
+	*
+	* ### Basic usage:
+	*
+	* ```javascript
+	* // Search for "zen art motorcycle" with default options: terms have to match
+	* // exactly, and individual terms are joined with OR
+	* miniSearch.search('zen art motorcycle')
+	* // => [ { id: 2, score: 2.77258, match: { ... } }, { id: 4, score: 1.38629, match: { ... } } ]
+	* ```
+	*
+	* ### Restrict search to specific fields:
+	*
+	* ```javascript
+	* // Search only in the 'title' field
+	* miniSearch.search('zen', { fields: ['title'] })
+	* ```
+	*
+	* ### Field boosting:
+	*
+	* ```javascript
+	* // Boost a field
+	* miniSearch.search('zen', { boost: { title: 2 } })
+	* ```
+	*
+	* ### Prefix search:
+	*
+	* ```javascript
+	* // Search for "moto" with prefix search (it will match documents
+	* // containing terms that start with "moto" or "neuro")
+	* miniSearch.search('moto neuro', { prefix: true })
+	* ```
+	*
+	* ### Fuzzy search:
+	*
+	* ```javascript
+	* // Search for "ismael" with fuzzy search (it will match documents containing
+	* // terms similar to "ismael", with a maximum edit distance of 0.2 term.length
+	* // (rounded to nearest integer)
+	* miniSearch.search('ismael', { fuzzy: 0.2 })
+	* ```
+	*
+	* ### Combining strategies:
+	*
+	* ```javascript
+	* // Mix of exact match, prefix search, and fuzzy search
+	* miniSearch.search('ismael mob', {
+	*  prefix: true,
+	*  fuzzy: 0.2
+	* })
+	* ```
+	*
+	* ### Advanced prefix and fuzzy search:
+	*
+	* ```javascript
+	* // Perform fuzzy and prefix search depending on the search term. Here
+	* // performing prefix and fuzzy search only on terms longer than 3 characters
+	* miniSearch.search('ismael mob', {
+	*  prefix: term => term.length > 3
+	*  fuzzy: term => term.length > 3 ? 0.2 : null
+	* })
+	* ```
+	*
+	* ### Combine with AND:
+	*
+	* ```javascript
+	* // Combine search terms with AND (to match only documents that contain both
+	* // "motorcycle" and "art")
+	* miniSearch.search('motorcycle art', { combineWith: 'AND' })
+	* ```
+	*
+	* ### Combine with AND_NOT:
+	*
+	* There is also an AND_NOT combinator, that finds documents that match the
+	* first term, but do not match any of the other terms. This combinator is
+	* rarely useful with simple queries, and is meant to be used with advanced
+	* query combinations (see later for more details).
+	*
+	* ### Filtering results:
+	*
+	* ```javascript
+	* // Filter only results in the 'fiction' category (assuming that 'category'
+	* // is a stored field)
+	* miniSearch.search('motorcycle art', {
+	*   filter: (result) => result.category === 'fiction'
+	* })
+	* ```
+	*
+	* ### Wildcard query
+	*
+	* Searching for an empty string (assuming the default tokenizer) returns no
+	* results. Sometimes though, one needs to match all documents, like in a
+	* "wildcard" search. This is possible by passing the special value
+	* {@link MiniSearch.wildcard} as the query:
+	*
+	* ```javascript
+	* // Return search results for all documents
+	* miniSearch.search(MiniSearch.wildcard)
+	* ```
+	*
+	* Note that search options such as `filter` and `boostDocument` are still
+	* applied, influencing which results are returned, and their order:
+	*
+	* ```javascript
+	* // Return search results for all documents in the 'fiction' category
+	* miniSearch.search(MiniSearch.wildcard, {
+	*   filter: (result) => result.category === 'fiction'
+	* })
+	* ```
+	*
+	* ### Advanced combination of queries:
+	*
+	* It is possible to combine different subqueries with OR, AND, and AND_NOT,
+	* and even with different search options, by passing a query expression
+	* tree object as the first argument, instead of a string.
+	*
+	* ```javascript
+	* // Search for documents that contain "zen" and ("motorcycle" or "archery")
+	* miniSearch.search({
+	*   combineWith: 'AND',
+	*   queries: [
+	*     'zen',
+	*     {
+	*       combineWith: 'OR',
+	*       queries: ['motorcycle', 'archery']
+	*     }
+	*   ]
+	* })
+	*
+	* // Search for documents that contain ("apple" or "pear") but not "juice" and
+	* // not "tree"
+	* miniSearch.search({
+	*   combineWith: 'AND_NOT',
+	*   queries: [
+	*     {
+	*       combineWith: 'OR',
+	*       queries: ['apple', 'pear']
+	*     },
+	*     'juice',
+	*     'tree'
+	*   ]
+	* })
+	* ```
+	*
+	* Each node in the expression tree can be either a string, or an object that
+	* supports all {@link SearchOptions} fields, plus a `queries` array field for
+	* subqueries.
+	*
+	* Note that, while this can become complicated to do by hand for complex or
+	* deeply nested queries, it provides a formalized expression tree API for
+	* external libraries that implement a parser for custom query languages.
+	*
+	* @param query  Search query
+	* @param searchOptions  Search options. Each option, if not given, defaults to the corresponding value of `searchOptions` given to the constructor, or to the library default.
+	*/
+	search(query, searchOptions = {}) {
+		const { searchOptions: globalSearchOptions } = this._options;
+		const searchOptionsWithDefaults = {
+			...globalSearchOptions,
+			...searchOptions
+		};
+		const rawResults = this.executeQuery(query, searchOptions);
+		const results = [];
+		for (const [docId, { score, terms, match }] of rawResults) {
+			const quality = terms.length || 1;
+			const result = {
+				id: this._documentIds.get(docId),
+				score: score * quality,
+				terms: Object.keys(match),
+				queryTerms: terms,
+				match
+			};
+			Object.assign(result, this._storedFields.get(docId));
+			if (searchOptionsWithDefaults.filter == null || searchOptionsWithDefaults.filter(result)) results.push(result);
+		}
+		if (query === MiniSearch.wildcard && searchOptionsWithDefaults.boostDocument == null) return results;
+		results.sort(byScore);
+		return results;
+	}
+	/**
+	* Provide suggestions for the given search query
+	*
+	* The result is a list of suggested modified search queries, derived from the
+	* given search query, each with a relevance score, sorted by descending score.
+	*
+	* By default, it uses the same options used for search, except that by
+	* default it performs prefix search on the last term of the query, and
+	* combine terms with `'AND'` (requiring all query terms to match). Custom
+	* options can be passed as a second argument. Defaults can be changed upon
+	* calling the {@link MiniSearch} constructor, by passing a
+	* `autoSuggestOptions` option.
+	*
+	* ### Basic usage:
+	*
+	* ```javascript
+	* // Get suggestions for 'neuro':
+	* miniSearch.autoSuggest('neuro')
+	* // => [ { suggestion: 'neuromancer', terms: [ 'neuromancer' ], score: 0.46240 } ]
+	* ```
+	*
+	* ### Multiple words:
+	*
+	* ```javascript
+	* // Get suggestions for 'zen ar':
+	* miniSearch.autoSuggest('zen ar')
+	* // => [
+	* //  { suggestion: 'zen archery art', terms: [ 'zen', 'archery', 'art' ], score: 1.73332 },
+	* //  { suggestion: 'zen art', terms: [ 'zen', 'art' ], score: 1.21313 }
+	* // ]
+	* ```
+	*
+	* ### Fuzzy suggestions:
+	*
+	* ```javascript
+	* // Correct spelling mistakes using fuzzy search:
+	* miniSearch.autoSuggest('neromancer', { fuzzy: 0.2 })
+	* // => [ { suggestion: 'neuromancer', terms: [ 'neuromancer' ], score: 1.03998 } ]
+	* ```
+	*
+	* ### Filtering:
+	*
+	* ```javascript
+	* // Get suggestions for 'zen ar', but only within the 'fiction' category
+	* // (assuming that 'category' is a stored field):
+	* miniSearch.autoSuggest('zen ar', {
+	*   filter: (result) => result.category === 'fiction'
+	* })
+	* // => [
+	* //  { suggestion: 'zen archery art', terms: [ 'zen', 'archery', 'art' ], score: 1.73332 },
+	* //  { suggestion: 'zen art', terms: [ 'zen', 'art' ], score: 1.21313 }
+	* // ]
+	* ```
+	*
+	* @param queryString  Query string to be expanded into suggestions
+	* @param options  Search options. The supported options and default values
+	* are the same as for the {@link MiniSearch#search} method, except that by
+	* default prefix search is performed on the last term in the query, and terms
+	* are combined with `'AND'`.
+	* @return  A sorted array of suggestions sorted by relevance score.
+	*/
+	autoSuggest(queryString, options = {}) {
+		options = {
+			...this._options.autoSuggestOptions,
+			...options
+		};
+		const suggestions = /* @__PURE__ */ new Map();
+		for (const { score, terms } of this.search(queryString, options)) {
+			const phrase = terms.join(" ");
+			const suggestion = suggestions.get(phrase);
+			if (suggestion != null) {
+				suggestion.score += score;
+				suggestion.count += 1;
+			} else suggestions.set(phrase, {
+				score,
+				terms,
+				count: 1
+			});
+		}
+		const results = [];
+		for (const [suggestion, { score, terms, count }] of suggestions) results.push({
+			suggestion,
+			terms,
+			score: score / count
+		});
+		results.sort(byScore);
+		return results;
+	}
+	/**
+	* Total number of documents available to search
+	*/
+	get documentCount() {
+		return this._documentCount;
+	}
+	/**
+	* Number of terms in the index
+	*/
+	get termCount() {
+		return this._index.size;
+	}
+	/**
+	* Deserializes a JSON index (serialized with `JSON.stringify(miniSearch)`)
+	* and instantiates a MiniSearch instance. It should be given the same options
+	* originally used when serializing the index.
+	*
+	* ### Usage:
+	*
+	* ```javascript
+	* // If the index was serialized with:
+	* let miniSearch = new MiniSearch({ fields: ['title', 'text'] })
+	* miniSearch.addAll(documents)
+	*
+	* const json = JSON.stringify(miniSearch)
+	* // It can later be deserialized like this:
+	* miniSearch = MiniSearch.loadJSON(json, { fields: ['title', 'text'] })
+	* ```
+	*
+	* @param json  JSON-serialized index
+	* @param options  configuration options, same as the constructor
+	* @return An instance of MiniSearch deserialized from the given JSON.
+	*/
+	static loadJSON(json, options) {
+		if (options == null) throw new Error("MiniSearch: loadJSON should be given the same options used when serializing the index");
+		return this.loadJS(JSON.parse(json), options);
+	}
+	/**
+	* Async equivalent of {@link MiniSearch.loadJSON}
+	*
+	* This function is an alternative to {@link MiniSearch.loadJSON} that returns
+	* a promise, and loads the index in batches, leaving pauses between them to avoid
+	* blocking the main thread. It tends to be slower than the synchronous
+	* version, but does not block the main thread, so it can be a better choice
+	* when deserializing very large indexes.
+	*
+	* @param json  JSON-serialized index
+	* @param options  configuration options, same as the constructor
+	* @return A Promise that will resolve to an instance of MiniSearch deserialized from the given JSON.
+	*/
+	static async loadJSONAsync(json, options) {
+		if (options == null) throw new Error("MiniSearch: loadJSON should be given the same options used when serializing the index");
+		return this.loadJSAsync(JSON.parse(json), options);
+	}
+	/**
+	* Returns the default value of an option. It will throw an error if no option
+	* with the given name exists.
+	*
+	* @param optionName  Name of the option
+	* @return The default value of the given option
+	*
+	* ### Usage:
+	*
+	* ```javascript
+	* // Get default tokenizer
+	* MiniSearch.getDefault('tokenize')
+	*
+	* // Get default term processor
+	* MiniSearch.getDefault('processTerm')
+	*
+	* // Unknown options will throw an error
+	* MiniSearch.getDefault('notExisting')
+	* // => throws 'MiniSearch: unknown option "notExisting"'
+	* ```
+	*/
+	static getDefault(optionName) {
+		if (defaultOptions.hasOwnProperty(optionName)) return getOwnProperty(defaultOptions, optionName);
+		else throw new Error(`MiniSearch: unknown option "${optionName}"`);
+	}
+	/**
+	* @ignore
+	*/
+	static loadJS(js, options) {
+		const { index, documentIds, fieldLength, storedFields, serializationVersion } = js;
+		const miniSearch = this.instantiateMiniSearch(js, options);
+		miniSearch._documentIds = objectToNumericMap(documentIds);
+		miniSearch._fieldLength = objectToNumericMap(fieldLength);
+		miniSearch._storedFields = objectToNumericMap(storedFields);
+		for (const [shortId, id] of miniSearch._documentIds) miniSearch._idToShortId.set(id, shortId);
+		for (const [term, data] of index) {
+			const dataMap = /* @__PURE__ */ new Map();
+			for (const fieldId of Object.keys(data)) {
+				let indexEntry = data[fieldId];
+				if (serializationVersion === 1) indexEntry = indexEntry.ds;
+				dataMap.set(parseInt(fieldId, 10), objectToNumericMap(indexEntry));
+			}
+			miniSearch._index.set(term, dataMap);
+		}
+		return miniSearch;
+	}
+	/**
+	* @ignore
+	*/
+	static async loadJSAsync(js, options) {
+		const { index, documentIds, fieldLength, storedFields, serializationVersion } = js;
+		const miniSearch = this.instantiateMiniSearch(js, options);
+		miniSearch._documentIds = await objectToNumericMapAsync(documentIds);
+		miniSearch._fieldLength = await objectToNumericMapAsync(fieldLength);
+		miniSearch._storedFields = await objectToNumericMapAsync(storedFields);
+		for (const [shortId, id] of miniSearch._documentIds) miniSearch._idToShortId.set(id, shortId);
+		let count = 0;
+		for (const [term, data] of index) {
+			const dataMap = /* @__PURE__ */ new Map();
+			for (const fieldId of Object.keys(data)) {
+				let indexEntry = data[fieldId];
+				if (serializationVersion === 1) indexEntry = indexEntry.ds;
+				dataMap.set(parseInt(fieldId, 10), await objectToNumericMapAsync(indexEntry));
+			}
+			if (++count % 1e3 === 0) await wait(0);
+			miniSearch._index.set(term, dataMap);
+		}
+		return miniSearch;
+	}
+	/**
+	* @ignore
+	*/
+	static instantiateMiniSearch(js, options) {
+		const { documentCount, nextId, fieldIds, averageFieldLength, dirtCount, serializationVersion } = js;
+		if (serializationVersion !== 1 && serializationVersion !== 2) throw new Error("MiniSearch: cannot deserialize an index created with an incompatible version");
+		const miniSearch = new MiniSearch(options);
+		miniSearch._documentCount = documentCount;
+		miniSearch._nextId = nextId;
+		miniSearch._idToShortId = /* @__PURE__ */ new Map();
+		miniSearch._fieldIds = fieldIds;
+		miniSearch._avgFieldLength = averageFieldLength;
+		miniSearch._dirtCount = dirtCount || 0;
+		miniSearch._index = new SearchableMap();
+		return miniSearch;
+	}
+	/**
+	* @ignore
+	*/
+	executeQuery(query, searchOptions = {}) {
+		if (query === MiniSearch.wildcard) return this.executeWildcardQuery(searchOptions);
+		if (typeof query !== "string") {
+			const options = {
+				...searchOptions,
+				...query,
+				queries: void 0
+			};
+			const results = query.queries.map((subquery) => this.executeQuery(subquery, options));
+			return this.combineResults(results, options.combineWith);
+		}
+		const { tokenize, processTerm, searchOptions: globalSearchOptions } = this._options;
+		const options = {
+			tokenize,
+			processTerm,
+			...globalSearchOptions,
+			...searchOptions
+		};
+		const { tokenize: searchTokenize, processTerm: searchProcessTerm } = options;
+		const results = searchTokenize(query).flatMap((term) => searchProcessTerm(term)).filter((term) => !!term).map(termToQuerySpec(options)).map((query) => this.executeQuerySpec(query, options));
+		return this.combineResults(results, options.combineWith);
+	}
+	/**
+	* @ignore
+	*/
+	executeQuerySpec(query, searchOptions) {
+		const options = {
+			...this._options.searchOptions,
+			...searchOptions
+		};
+		const boosts = (options.fields || this._options.fields).reduce((boosts, field) => ({
+			...boosts,
+			[field]: getOwnProperty(options.boost, field) || 1
+		}), {});
+		const { boostDocument, weights, maxFuzzy, bm25: bm25params } = options;
+		const { fuzzy: fuzzyWeight, prefix: prefixWeight } = {
+			...defaultSearchOptions.weights,
+			...weights
+		};
+		const data = this._index.get(query.term);
+		const results = this.termResults(query.term, query.term, 1, query.termBoost, data, boosts, boostDocument, bm25params);
+		let prefixMatches;
+		let fuzzyMatches;
+		if (query.prefix) prefixMatches = this._index.atPrefix(query.term);
+		if (query.fuzzy) {
+			const fuzzy = query.fuzzy === true ? .2 : query.fuzzy;
+			const maxDistance = fuzzy < 1 ? Math.min(maxFuzzy, Math.round(query.term.length * fuzzy)) : fuzzy;
+			if (maxDistance) fuzzyMatches = this._index.fuzzyGet(query.term, maxDistance);
+		}
+		if (prefixMatches) for (const [term, data] of prefixMatches) {
+			const distance = term.length - query.term.length;
+			if (!distance) continue;
+			fuzzyMatches === null || fuzzyMatches === void 0 || fuzzyMatches.delete(term);
+			const weight = prefixWeight * term.length / (term.length + .3 * distance);
+			this.termResults(query.term, term, weight, query.termBoost, data, boosts, boostDocument, bm25params, results);
+		}
+		if (fuzzyMatches) for (const term of fuzzyMatches.keys()) {
+			const [data, distance] = fuzzyMatches.get(term);
+			if (!distance) continue;
+			const weight = fuzzyWeight * term.length / (term.length + distance);
+			this.termResults(query.term, term, weight, query.termBoost, data, boosts, boostDocument, bm25params, results);
+		}
+		return results;
+	}
+	/**
+	* @ignore
+	*/
+	executeWildcardQuery(searchOptions) {
+		const results = /* @__PURE__ */ new Map();
+		const options = {
+			...this._options.searchOptions,
+			...searchOptions
+		};
+		for (const [shortId, id] of this._documentIds) {
+			const score = options.boostDocument ? options.boostDocument(id, "", this._storedFields.get(shortId)) : 1;
+			results.set(shortId, {
+				score,
+				terms: [],
+				match: {}
+			});
+		}
+		return results;
+	}
+	/**
+	* @ignore
+	*/
+	combineResults(results, combineWith = OR) {
+		if (results.length === 0) return /* @__PURE__ */ new Map();
+		const combinator = combinators[combineWith.toLowerCase()];
+		if (!combinator) throw new Error(`Invalid combination operator: ${combineWith}`);
+		return results.reduce(combinator) || /* @__PURE__ */ new Map();
+	}
+	/**
+	* Allows serialization of the index to JSON, to possibly store it and later
+	* deserialize it with {@link MiniSearch.loadJSON}.
+	*
+	* Normally one does not directly call this method, but rather call the
+	* standard JavaScript `JSON.stringify()` passing the {@link MiniSearch}
+	* instance, and JavaScript will internally call this method. Upon
+	* deserialization, one must pass to {@link MiniSearch.loadJSON} the same
+	* options used to create the original instance that was serialized.
+	*
+	* ### Usage:
+	*
+	* ```javascript
+	* // Serialize the index:
+	* let miniSearch = new MiniSearch({ fields: ['title', 'text'] })
+	* miniSearch.addAll(documents)
+	* const json = JSON.stringify(miniSearch)
+	*
+	* // Later, to deserialize it:
+	* miniSearch = MiniSearch.loadJSON(json, { fields: ['title', 'text'] })
+	* ```
+	*
+	* @return A plain-object serializable representation of the search index.
+	*/
+	toJSON() {
+		const index = [];
+		for (const [term, fieldIndex] of this._index) {
+			const data = {};
+			for (const [fieldId, freqs] of fieldIndex) data[fieldId] = Object.fromEntries(freqs);
+			index.push([term, data]);
+		}
+		return {
+			documentCount: this._documentCount,
+			nextId: this._nextId,
+			documentIds: Object.fromEntries(this._documentIds),
+			fieldIds: this._fieldIds,
+			fieldLength: Object.fromEntries(this._fieldLength),
+			averageFieldLength: this._avgFieldLength,
+			storedFields: Object.fromEntries(this._storedFields),
+			dirtCount: this._dirtCount,
+			index,
+			serializationVersion: 2
+		};
+	}
+	/**
+	* @ignore
+	*/
+	termResults(sourceTerm, derivedTerm, termWeight, termBoost, fieldTermData, fieldBoosts, boostDocumentFn, bm25params, results = /* @__PURE__ */ new Map()) {
+		if (fieldTermData == null) return results;
+		for (const field of Object.keys(fieldBoosts)) {
+			const fieldBoost = fieldBoosts[field];
+			const fieldId = this._fieldIds[field];
+			const fieldTermFreqs = fieldTermData.get(fieldId);
+			if (fieldTermFreqs == null) continue;
+			let matchingFields = fieldTermFreqs.size;
+			const avgFieldLength = this._avgFieldLength[fieldId];
+			for (const docId of fieldTermFreqs.keys()) {
+				if (!this._documentIds.has(docId)) {
+					this.removeTerm(fieldId, docId, derivedTerm);
+					matchingFields -= 1;
+					continue;
+				}
+				const docBoost = boostDocumentFn ? boostDocumentFn(this._documentIds.get(docId), derivedTerm, this._storedFields.get(docId)) : 1;
+				if (!docBoost) continue;
+				const termFreq = fieldTermFreqs.get(docId);
+				const fieldLength = this._fieldLength.get(docId)[fieldId];
+				const rawScore = calcBM25Score(termFreq, matchingFields, this._documentCount, fieldLength, avgFieldLength, bm25params);
+				const weightedScore = termWeight * termBoost * fieldBoost * docBoost * rawScore;
+				const result = results.get(docId);
+				if (result) {
+					result.score += weightedScore;
+					assignUniqueTerm(result.terms, sourceTerm);
+					const match = getOwnProperty(result.match, derivedTerm);
+					if (match) match.push(field);
+					else result.match[derivedTerm] = [field];
+				} else results.set(docId, {
+					score: weightedScore,
+					terms: [sourceTerm],
+					match: { [derivedTerm]: [field] }
+				});
+			}
+		}
+		return results;
+	}
+	/**
+	* @ignore
+	*/
+	addTerm(fieldId, documentId, term) {
+		const indexData = this._index.fetch(term, createMap);
+		let fieldIndex = indexData.get(fieldId);
+		if (fieldIndex == null) {
+			fieldIndex = /* @__PURE__ */ new Map();
+			fieldIndex.set(documentId, 1);
+			indexData.set(fieldId, fieldIndex);
+		} else {
+			const docs = fieldIndex.get(documentId);
+			fieldIndex.set(documentId, (docs || 0) + 1);
+		}
+	}
+	/**
+	* @ignore
+	*/
+	removeTerm(fieldId, documentId, term) {
+		if (!this._index.has(term)) {
+			this.warnDocumentChanged(documentId, fieldId, term);
+			return;
+		}
+		const indexData = this._index.fetch(term, createMap);
+		const fieldIndex = indexData.get(fieldId);
+		if (fieldIndex == null || fieldIndex.get(documentId) == null) this.warnDocumentChanged(documentId, fieldId, term);
+		else if (fieldIndex.get(documentId) <= 1) if (fieldIndex.size <= 1) indexData.delete(fieldId);
+		else fieldIndex.delete(documentId);
+		else fieldIndex.set(documentId, fieldIndex.get(documentId) - 1);
+		if (this._index.get(term).size === 0) this._index.delete(term);
+	}
+	/**
+	* @ignore
+	*/
+	warnDocumentChanged(shortDocumentId, fieldId, term) {
+		for (const fieldName of Object.keys(this._fieldIds)) if (this._fieldIds[fieldName] === fieldId) {
+			this._options.logger("warn", `MiniSearch: document with ID ${this._documentIds.get(shortDocumentId)} has changed before removal: term "${term}" was not present in field "${fieldName}". Removing a document after it has changed can corrupt the index!`, "version_conflict");
+			return;
+		}
+	}
+	/**
+	* @ignore
+	*/
+	addDocumentId(documentId) {
+		const shortDocumentId = this._nextId;
+		this._idToShortId.set(documentId, shortDocumentId);
+		this._documentIds.set(shortDocumentId, documentId);
+		this._documentCount += 1;
+		this._nextId += 1;
+		return shortDocumentId;
+	}
+	/**
+	* @ignore
+	*/
+	addFields(fields) {
+		for (let i = 0; i < fields.length; i++) this._fieldIds[fields[i]] = i;
+	}
+	/**
+	* @ignore
+	*/
+	addFieldLength(documentId, fieldId, count, length) {
+		let fieldLengths = this._fieldLength.get(documentId);
+		if (fieldLengths == null) this._fieldLength.set(documentId, fieldLengths = []);
+		fieldLengths[fieldId] = length;
+		const totalFieldLength = (this._avgFieldLength[fieldId] || 0) * count + length;
+		this._avgFieldLength[fieldId] = totalFieldLength / (count + 1);
+	}
+	/**
+	* @ignore
+	*/
+	removeFieldLength(documentId, fieldId, count, length) {
+		if (count === 1) {
+			this._avgFieldLength[fieldId] = 0;
+			return;
+		}
+		const totalFieldLength = this._avgFieldLength[fieldId] * count - length;
+		this._avgFieldLength[fieldId] = totalFieldLength / (count - 1);
+	}
+	/**
+	* @ignore
+	*/
+	saveStoredFields(documentId, doc) {
+		const { storeFields, extractField } = this._options;
+		if (storeFields == null || storeFields.length === 0) return;
+		let documentFields = this._storedFields.get(documentId);
+		if (documentFields == null) this._storedFields.set(documentId, documentFields = {});
+		for (const fieldName of storeFields) {
+			const fieldValue = extractField(doc, fieldName);
+			if (fieldValue !== void 0) documentFields[fieldName] = fieldValue;
+		}
+	}
+};
+/**
+* The special wildcard symbol that can be passed to {@link MiniSearch#search}
+* to match all documents
+*/
+MiniSearch.wildcard = Symbol("*");
+var getOwnProperty = (object, property) => Object.prototype.hasOwnProperty.call(object, property) ? object[property] : void 0;
+var combinators = {
+	[OR]: (a, b) => {
+		for (const docId of b.keys()) {
+			const existing = a.get(docId);
+			if (existing == null) a.set(docId, b.get(docId));
+			else {
+				const { score, terms, match } = b.get(docId);
+				existing.score = existing.score + score;
+				existing.match = Object.assign(existing.match, match);
+				assignUniqueTerms(existing.terms, terms);
+			}
+		}
+		return a;
+	},
+	[AND]: (a, b) => {
+		const combined = /* @__PURE__ */ new Map();
+		for (const docId of b.keys()) {
+			const existing = a.get(docId);
+			if (existing == null) continue;
+			const { score, terms, match } = b.get(docId);
+			assignUniqueTerms(existing.terms, terms);
+			combined.set(docId, {
+				score: existing.score + score,
+				terms: existing.terms,
+				match: Object.assign(existing.match, match)
+			});
+		}
+		return combined;
+	},
+	[AND_NOT]: (a, b) => {
+		for (const docId of b.keys()) a.delete(docId);
+		return a;
+	}
+};
+var defaultBM25params = {
+	k: 1.2,
+	b: .7,
+	d: .5
+};
+var calcBM25Score = (termFreq, matchingCount, totalCount, fieldLength, avgFieldLength, bm25params) => {
+	const { k, b, d } = bm25params;
+	return Math.log(1 + (totalCount - matchingCount + .5) / (matchingCount + .5)) * (d + termFreq * (k + 1) / (termFreq + k * (1 - b + b * fieldLength / avgFieldLength)));
+};
+var termToQuerySpec = (options) => (term, i, terms) => {
+	return {
+		term,
+		fuzzy: typeof options.fuzzy === "function" ? options.fuzzy(term, i, terms) : options.fuzzy || false,
+		prefix: typeof options.prefix === "function" ? options.prefix(term, i, terms) : options.prefix === true,
+		termBoost: typeof options.boostTerm === "function" ? options.boostTerm(term, i, terms) : 1
+	};
+};
+var defaultOptions = {
+	idField: "id",
+	extractField: (document, fieldName) => document[fieldName],
+	stringifyField: (fieldValue, fieldName) => fieldValue.toString(),
+	tokenize: (text) => text.split(SPACE_OR_PUNCTUATION),
+	processTerm: (term) => term.toLowerCase(),
+	fields: void 0,
+	searchOptions: void 0,
+	storeFields: [],
+	logger: (level, message) => {
+		if (typeof (console === null || console === void 0 ? void 0 : console[level]) === "function") console[level](message);
+	},
+	autoVacuum: true
+};
+var defaultSearchOptions = {
+	combineWith: OR,
+	prefix: false,
+	fuzzy: false,
+	maxFuzzy: 6,
+	boost: {},
+	weights: {
+		fuzzy: .45,
+		prefix: .375
+	},
+	bm25: defaultBM25params
+};
+var defaultAutoSuggestOptions = {
+	combineWith: AND,
+	prefix: (term, i, terms) => i === terms.length - 1
+};
+var defaultVacuumOptions = {
+	batchSize: 1e3,
+	batchWait: 10
+};
+var defaultVacuumConditions = {
+	minDirtFactor: .1,
+	minDirtCount: 20
+};
+var defaultAutoVacuumOptions = {
+	...defaultVacuumOptions,
+	...defaultVacuumConditions
+};
+var assignUniqueTerm = (target, term) => {
+	if (!target.includes(term)) target.push(term);
+};
+var assignUniqueTerms = (target, source) => {
+	for (const term of source) if (!target.includes(term)) target.push(term);
+};
+var byScore = ({ score: a }, { score: b }) => b - a;
+var createMap = () => /* @__PURE__ */ new Map();
+var objectToNumericMap = (object) => {
+	const map = /* @__PURE__ */ new Map();
+	for (const key of Object.keys(object)) map.set(parseInt(key, 10), object[key]);
+	return map;
+};
+var objectToNumericMapAsync = async (object) => {
+	const map = /* @__PURE__ */ new Map();
+	let count = 0;
+	for (const key of Object.keys(object)) {
+		map.set(parseInt(key, 10), object[key]);
+		if (++count % 1e3 === 0) await wait(0);
+	}
+	return map;
+};
+var wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+var SPACE_OR_PUNCTUATION = /[\n\r\p{Z}\p{P}]+/u;
+//#endregion
+//#region src/searchData_replace.js
+var SCRIPTS_XML_BASE64 = `
+##DATA##
+`;
+//#endregion
+//#region src/scriptSearchApp.js
+globalThis.VERSION = "1.5.1";
+var PAGE_SIZE = 100;
+var SEARCH_INPUT_DEBOUNCE_MS = 120;
+var INDEX_BATCH_SIZE = 20;
+var MIN_PREFIX_TERM_LENGTH = 2;
+var MIN_FUZZY_TERM_LENGTH = 4;
+var STEP_PREVIEW_MAX_LINES = 6;
+var STEP_TOGGLE_MIN_LENGTH = 220;
+var COPY_SUMMARY_PREVIEW_LENGTH = 200;
+var CONTROLS_POPOVER_OFFSET = 8;
+var CLOSE_POPOVER_ON_CLICK_SELECTOR = "[data-close-popover-on-click='true']";
+var CONTROLS_POPOVER_CLOSE_DELAY_MS = 220;
+var DEFAULT_SEARCH_PLACEHOLDER = "Search script names, IDs, paths, steps and arguments";
+var REGEX_SEARCH_PLACEHOLDER = "Search with a regular expression across names, IDs, paths and steps";
+var DEFAULT_REGEX_SEARCH_FLAGS = "iu";
+var CASE_SENSITIVE_REGEX_FLAGS = "u";
+var REGEX_LITERAL_PATTERN = /^\/((?:\\.|[^/])*)\/([dgimsuvy]*)$/;
+var DEFAULT_SEARCH_BOOST = {
+	name: 5,
+	scriptId: 4,
+	stepContent: 2,
+	path: 1.5
+};
+var ID_SEARCH_BOOST = {
+	scriptId: 10,
+	name: 3,
+	stepContent: 1,
+	path: 1
+};
+var FILTER_OPTIONS = [
+	{
+		key: "all",
+		label: "All",
+		summaryLabel: "All"
+	},
+	{
+		key: "name",
+		label: "Names",
+		summaryLabel: "Script names"
+	},
+	{
+		key: "id",
+		label: "IDs",
+		summaryLabel: "Script IDs"
+	},
+	{
+		key: "step",
+		label: "Steps",
+		summaryLabel: "Script steps"
+	},
+	{
+		key: "path",
+		label: "Paths",
+		summaryLabel: "Paths"
+	}
+];
+var SEARCH_MODE_OPTIONS = [{
+	key: "all",
+	label: "All",
+	summaryLabel: "All terms"
+}, {
+	key: "any",
+	label: "Any",
+	summaryLabel: "Any term"
+}];
+var SEARCH_LOGIC_OPTIONS = [{
+	key: "exact",
+	label: "Exact",
+	summaryLabel: "Exact"
+}, {
+	key: "tolerant",
+	label: "Tolerant",
+	summaryLabel: "Tolerant"
+}];
+var SEARCH_QUERY_OPTIONS = [{
+	key: "text",
+	label: "Text",
+	summaryLabel: "Text"
+}, {
+	key: "regex",
+	label: "Regex",
+	summaryLabel: "Regular expression"
+}];
+var state = {
+	version: globalThis.VERSION,
+	base64Data: SCRIPTS_XML_BASE64,
+	xmlDoc: null,
+	scripts: [],
+	scriptCount: 0,
+	indexedScriptCount: 0,
+	searchIndex: null,
+	tolerantSearchIndex: null,
+	searchRecords: /* @__PURE__ */ new Map(),
+	isIndexing: false,
+	loadError: "",
+	query: "",
+	regexError: "",
+	caseSensitive: false,
+	searchQueryMode: "text",
+	searchLogic: "exact",
+	searchMode: "all",
+	filterMode: "all",
+	allResults: [],
+	visibleCount: 0,
+	root: null,
+	controlsElement: null,
+	optionsElement: null,
+	searchField: null,
+	searchInput: null,
+	searchClearButton: null,
+	controlsPopoverButton: null,
+	controlsPopover: null,
+	searchModeButtons: [],
+	searchLogicButtons: [],
+	searchQueryModeButtons: [],
+	copyButton: null,
+	copySummaryCheckbox: null,
+	caseSensitiveCheckbox: null,
+	toggleAllButton: null,
+	filterButtons: [],
+	summaryElement: null,
+	emptyElement: null,
+	resultsElement: null,
+	loadMoreButton: null,
+	copyResetTimer: null,
+	controlsPopoverCloseTimer: null,
+	searchTimer: null,
+	collapsedResults: /* @__PURE__ */ new Set(),
+	expandedStepMatches: /* @__PURE__ */ new Set(),
+	controlsResizeObserver: null,
+	isControlsPopoverOpen: false
+};
+var atobUTF8 = (data) => {
+	const decodedData = atob(data);
+	const utf8data = new Uint8Array(decodedData.length);
+	const decoder = new TextDecoder("utf-8");
+	for (let index = 0; index < decodedData.length; index += 1) utf8data[index] = decodedData.charCodeAt(index);
+	return decoder.decode(utf8data);
+};
+var normalizeBase64 = (data) => typeof data === "string" ? data.replace(/\s+/g, "").trim() : "";
+var sanitizeXmlString = (value) => value.replace(/[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "");
+var tryParseXmlText = (xmlText) => {
+	const xmlDoc = new DOMParser().parseFromString(xmlText, "text/xml");
+	if (xmlDoc.querySelector("parsererror")) return null;
+	return xmlDoc;
+};
+var stripCdataSections = (value) => value.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "CDATA");
+var parseXmlDocument = (base64Data) => {
+	const normalizedData = normalizeBase64(base64Data);
+	if (!normalizedData) return {
+		xmlDoc: null,
+		scripts: []
+	};
+	const xmlText = sanitizeXmlString(atobUTF8(normalizedData));
+	const hasCdataSections = xmlText.includes("<![CDATA[");
+	const xmlDoc = tryParseXmlText(xmlText);
+	const scripts = xmlDoc ? collectScripts(xmlDoc) : [];
+	if (xmlDoc && (scripts.length || !hasCdataSections)) return {
+		xmlDoc,
+		scripts
+	};
+	if (!hasCdataSections) return {
+		xmlDoc,
+		scripts
+	};
+	const fallbackXmlText = stripCdataSections(xmlText);
+	if (fallbackXmlText === xmlText) return {
+		xmlDoc,
+		scripts
+	};
+	const fallbackXmlDoc = tryParseXmlText(fallbackXmlText);
+	const fallbackScripts = fallbackXmlDoc ? collectScripts(fallbackXmlDoc) : [];
+	if (!fallbackXmlDoc || !fallbackScripts.length && !xmlDoc) return {
+		xmlDoc,
+		scripts
+	};
+	if (xmlDoc && fallbackScripts.length <= scripts.length) return {
+		xmlDoc,
+		scripts
+	};
+	return {
+		xmlDoc: fallbackXmlDoc,
+		scripts: fallbackScripts
+	};
+};
+var collectScripts = (xmlDoc) => Array.from(xmlDoc.getElementsByTagName("Script")).filter((script) => {
+	var _script$parentElement;
+	const parentTagName = (_script$parentElement = script.parentElement) === null || _script$parentElement === void 0 ? void 0 : _script$parentElement.tagName;
+	return parentTagName === "Group" || parentTagName === "fmxmlsnippet";
+});
+var getGroupName = (node) => {
+	let parent = node.parentElement;
+	while (parent) {
+		if (parent.tagName === "Group") return parent.getAttribute("name") || "";
+		parent = parent.parentElement;
+	}
+	return "";
+};
+var getGroupPath = (node) => {
+	const path = [];
+	let parent = node.parentElement;
+	while (parent) {
+		if (parent.tagName === "Group") path.unshift(parent.getAttribute("name") || "");
+		parent = parent.parentElement;
+	}
+	return path.filter(Boolean).join(" > ");
+};
+var getDeepNodeContent = (node) => {
+	const fragments = [];
+	const searchableAttributeNames = new Set(["name", "table"]);
+	const isSkippableTextValue = (currentNode, value) => {
+		var _currentNode$parentEl;
+		if (((_currentNode$parentEl = currentNode.parentElement) === null || _currentNode$parentEl === void 0 ? void 0 : _currentNode$parentEl.tagName) === "PlatformData") return true;
+		return value.length > 200 && /^[0-9A-F]+$/i.test(value);
+	};
+	const walk = (currentNode) => {
+		if (currentNode.nodeType === Node.TEXT_NODE || currentNode.nodeType === Node.CDATA_SECTION_NODE) {
+			var _currentNode$nodeValu;
+			const value = (_currentNode$nodeValu = currentNode.nodeValue) === null || _currentNode$nodeValu === void 0 ? void 0 : _currentNode$nodeValu.trim();
+			if (value && !isSkippableTextValue(currentNode, value)) fragments.push(value);
+			return;
+		}
+		if (currentNode.nodeType !== Node.ELEMENT_NODE) return;
+		for (const attribute of currentNode.attributes || []) {
+			var _attribute$value;
+			if (!searchableAttributeNames.has(attribute.name)) continue;
+			const value = (_attribute$value = attribute.value) === null || _attribute$value === void 0 ? void 0 : _attribute$value.trim();
+			if (value) fragments.push(value);
+		}
+		for (const child of currentNode.childNodes) {
+			if (child.nodeName === "DisableStepCollapsed") continue;
+			walk(child);
+		}
+	};
+	walk(node);
+	return fragments.join(" ");
+};
+var normalizeSearchTextWithCase = (text, preserveCase = false) => String(text !== null && text !== void 0 ? text : "")[preserveCase ? "toString" : "toLowerCase"]().normalize("NFKD").replace(/\p{Diacritic}/gu, "").replace(/\s+/g, " ").trim();
+var normalizeSearchText = (text) => normalizeSearchTextWithCase(text, false);
+var normalizeSearchTextCaseSensitive = (text) => normalizeSearchTextWithCase(text, true);
+var segmentSearchText = (text) => String(text !== null && text !== void 0 ? text : "").replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([A-Za-z])(\d)/g, "$1 $2").replace(/(\d)([A-Za-z])/g, "$1 $2").replace(/[_./\\>-]+/g, " ");
+var buildIndexedSearchText = (text, caseSensitive = false) => {
+	const normalize = caseSensitive ? normalizeSearchTextCaseSensitive : normalizeSearchText;
+	const normalizedText = normalize(text);
+	const segmentedText = normalize(segmentSearchText(text));
+	if (!normalizedText) return segmentedText;
+	if (!segmentedText || segmentedText === normalizedText) return normalizedText;
+	return `${normalizedText} ${segmentedText}`;
+};
+var buildCaseSensitiveSearchText = (text) => buildIndexedSearchText(text, true);
+var tokenizeSearchTerms = (text) => normalizeSearchText(text).split(/\s+/).filter(Boolean);
+var escapeHTML = (value) => String(value !== null && value !== void 0 ? value : "").replace(/[&<>"']/g, (character) => ({
+	"&": "&amp;",
+	"<": "&lt;",
+	">": "&gt;",
+	"\"": "&quot;",
+	"'": "&#39;"
+})[character]);
+var escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var normalizeRegexFlags = (flags = "") => Array.from(new Set(String(flags).split("").filter(Boolean))).join("");
+var findRegexGroupEnd = (source, startIndex) => {
+	let depth = 0;
+	let escaped = false;
+	let inClass = false;
+	for (let index = startIndex; index < source.length; index += 1) {
+		const character = source[index];
+		if (escaped) {
+			escaped = false;
+			continue;
+		}
+		if (character === "\\") {
+			escaped = true;
+			continue;
+		}
+		if (inClass) {
+			if (character === "]") inClass = false;
+			continue;
+		}
+		if (character === "[") {
+			inClass = true;
+			continue;
+		}
+		if (character === "(") {
+			depth += 1;
+			continue;
+		}
+		if (character === ")") {
+			depth -= 1;
+			if (depth === 0) return index;
+		}
+	}
+	return -1;
+};
+var splitRegexTopLevelAlternatives = (source) => {
+	const alternatives = [];
+	let lastIndex = 0;
+	let depth = 0;
+	let escaped = false;
+	let inClass = false;
+	for (let index = 0; index < source.length; index += 1) {
+		const character = source[index];
+		if (escaped) {
+			escaped = false;
+			continue;
+		}
+		if (character === "\\") {
+			escaped = true;
+			continue;
+		}
+		if (inClass) {
+			if (character === "]") inClass = false;
+			continue;
+		}
+		if (character === "[") {
+			inClass = true;
+			continue;
+		}
+		if (character === "(") {
+			depth += 1;
+			continue;
+		}
+		if (character === ")") {
+			depth = Math.max(0, depth - 1);
+			continue;
+		}
+		if (character === "|" && depth === 0) {
+			alternatives.push(source.slice(lastIndex, index));
+			lastIndex = index + 1;
+		}
+	}
+	alternatives.push(source.slice(lastIndex));
+	return alternatives;
+};
+var regexBranchCanConsumeText = (source) => {
+	for (let index = 0; index < source.length; index += 1) {
+		const character = source[index];
+		if (character === "\\") {
+			const nextCharacter = source[index + 1] || "";
+			if (nextCharacter === "b" || nextCharacter === "B") {
+				index += 1;
+				continue;
+			}
+			return true;
+		}
+		if (character === "[") return true;
+		if (character === ".") return true;
+		if (character === "(") {
+			const groupEnd = findRegexGroupEnd(source, index);
+			if (groupEnd === -1) return true;
+			if (source.startsWith("(?=", index) || source.startsWith("(?!", index)) {
+				index = groupEnd;
+				continue;
+			}
+			if (source.startsWith("(?<=", index) || source.startsWith("(?<!", index)) {
+				index = groupEnd;
+				continue;
+			}
+			if (source.startsWith("(?:", index)) {
+				if (regexSourceCanConsumeText(source.slice(index + 3, groupEnd))) return true;
+				index = groupEnd;
+				continue;
+			}
+			if (source.startsWith("(?<", index) && !source.startsWith("(?<=", index) && !source.startsWith("(?<!", index)) {
+				const nameEnd = source.indexOf(">", index + 3);
+				if (nameEnd === -1 || nameEnd >= groupEnd) return true;
+				if (regexSourceCanConsumeText(source.slice(nameEnd + 1, groupEnd))) return true;
+				index = groupEnd;
+				continue;
+			}
+			if (regexSourceCanConsumeText(source.slice(index + 1, groupEnd))) return true;
+			index = groupEnd;
+			continue;
+		}
+		if (character === "^" || character === "$" || character === "*" || character === "+" || character === "?" || character === ")" || character === "{" || character === "}") continue;
+		return true;
+	}
+	return false;
+};
+var regexSourceCanConsumeText = (source) => splitRegexTopLevelAlternatives(source).some((branch) => regexBranchCanConsumeText(branch));
+var isRegexFlagSupported = (() => {
+	const cache = /* @__PURE__ */ new Map();
+	return (flag) => {
+		if (cache.has(flag)) return cache.get(flag);
+		let supported = false;
+		try {
+			new RegExp("", flag);
+			supported = true;
+		} catch {
+			supported = false;
+		}
+		cache.set(flag, supported);
+		return supported;
+	};
+})();
+var getRegexFlags = (regex) => {
+	if (!regex) return "";
+	if (typeof regex.flags === "string") return regex.flags;
+	let flags = "";
+	if (regex.hasIndices) flags += "d";
+	if (regex.global) flags += "g";
+	if (regex.ignoreCase) flags += "i";
+	if (regex.multiline) flags += "m";
+	if (regex.dotAll) flags += "s";
+	if (regex.unicode) flags += "u";
+	if (regex.unicodeSets) flags += "v";
+	if (regex.sticky) flags += "y";
+	return flags;
+};
+var getSupportedRegexFlags = (flags = "") => normalizeRegexFlags(flags).split("").filter((flag) => isRegexFlagSupported(flag)).join("");
+var cloneRegexPattern = (regex, extraFlags = "") => new RegExp(regex.source, getSupportedRegexFlags(`${getRegexFlags(regex)}${extraFlags}`));
+var buildRegexSearchPattern = (query, caseSensitive = false) => {
+	const rawQuery = String(query !== null && query !== void 0 ? query : "");
+	const literalMatch = rawQuery.match(REGEX_LITERAL_PATTERN);
+	const source = literalMatch ? literalMatch[1] : rawQuery;
+	const flags = literalMatch ? normalizeRegexFlags(literalMatch[2]) : caseSensitive ? CASE_SENSITIVE_REGEX_FLAGS : DEFAULT_REGEX_SEARCH_FLAGS;
+	const effectiveFlags = getSupportedRegexFlags(caseSensitive ? flags.replace(/i/g, "") : flags);
+	try {
+		if (!regexSourceCanConsumeText(source)) return {
+			regex: null,
+			error: "Zero-width-only regular expressions are not allowed. Use a pattern that consumes text."
+		};
+		return {
+			regex: new RegExp(source, effectiveFlags),
+			error: ""
+		};
+	} catch (error) {
+		return {
+			regex: null,
+			error: error instanceof Error ? error.message : "Invalid regular expression."
+		};
+	}
+};
+var regexMatchesText = (text, regex) => {
+	if (!text) return false;
+	return cloneRegexPattern(regex).test(String(text));
+};
+var collectRegexMatches = (text, regex) => {
+	const source = String(text !== null && text !== void 0 ? text : "");
+	if (!source) return [];
+	const pattern = cloneRegexPattern(regex, "g");
+	const matches = [];
+	let match = pattern.exec(source);
+	while (match) {
+		matches.push(match);
+		if (!pattern.global) break;
+		if ((match[0] || "") === "") pattern.lastIndex += 1;
+		match = pattern.exec(source);
+	}
+	return matches;
+};
+var highlight = (text, words, caseSensitive = false) => {
+	let html = escapeHTML(text);
+	const flags = caseSensitive ? "g" : "gi";
+	for (const word of words) {
+		const safeWord = escapeHTML(word);
+		html = html.replace(new RegExp(`(${escapeRegExp(safeWord)})`, flags), "<mark>$1</mark>");
+	}
+	return html;
+};
+var highlightRegex = (text, regex) => {
+	const source = String(text !== null && text !== void 0 ? text : "");
+	if (!source) return "";
+	const firstMatch = cloneRegexPattern(regex).exec(source);
+	if (!firstMatch) return escapeHTML(source);
+	if ((firstMatch[0] || "") === "") return escapeHTML(source);
+	const matches = collectRegexMatches(source, regex);
+	if (!matches.some((match) => (match[0] || "").length > 0)) return escapeHTML(source);
+	let html = "";
+	let lastIndex = 0;
+	for (const match of matches) {
+		var _match$index;
+		const index = (_match$index = match.index) !== null && _match$index !== void 0 ? _match$index : 0;
+		const matchedText = match[0] || "";
+		if (!matchedText || index < lastIndex) continue;
+		html += escapeHTML(source.slice(lastIndex, index));
+		html += `<mark>${escapeHTML(matchedText)}</mark>`;
+		lastIndex = index + matchedText.length;
+	}
+	html += escapeHTML(source.slice(lastIndex));
+	return html;
+};
+var highlightExcerpt = (text, words, caseSensitive = false) => {
+	return highlight(text || "", words, caseSensitive);
+};
+var getScriptEntry = (scriptMap, scriptId, scriptName, groupPath, group) => {
+	if (!scriptMap.has(scriptId)) scriptMap.set(scriptId, {
+		scriptId,
+		scriptName,
+		groupPath,
+		group,
+		score: 0,
+		matches: []
+	});
+	return scriptMap.get(scriptId);
+};
+var waitForNextIndexBatch = () => new Promise((resolve) => {
+	if (typeof window.requestAnimationFrame === "function") {
+		window.requestAnimationFrame(() => resolve());
+		return;
+	}
+	window.setTimeout(resolve, 0);
+});
+var createSearchIndex = () => new MiniSearch({
+	fields: [
+		"scriptId",
+		"name",
+		"path",
+		"stepContent"
+	],
+	storeFields: [
+		"id",
+		"scriptId",
+		"name",
+		"path"
+	],
+	tokenize: tokenizeSearchTerms,
+	searchOptions: {
+		boost: DEFAULT_SEARCH_BOOST,
+		prefix: true,
+		fuzzy: .2,
+		tokenize: tokenizeSearchTerms
+	}
+});
+var createTolerantSearchIndex = () => new MiniSearch({
+	fields: ["text"],
+	storeFields: [
+		"kind",
+		"scriptId",
+		"scriptName",
+		"groupPath",
+		"group",
+		"line",
+		"label",
+		"plainText",
+		"disabled",
+		"stepText",
+		"normalizedText"
+	],
+	tokenize: tokenizeSearchTerms,
+	searchOptions: {
+		prefix: true,
+		fuzzy: .2,
+		tokenize: tokenizeSearchTerms
+	}
+});
+var buildSearchIndexEntry = (script) => {
+	const scriptName = script.getAttribute("name") || "";
+	const scriptId = script.getAttribute("id") || scriptName;
+	const groupPath = getGroupPath(script);
+	const group = getGroupName(script);
+	const steps = Array.from(script.getElementsByTagName("Step"), (step, index) => {
+		const label = step.getAttribute("name") || "";
+		const text = getDeepNodeContent(step);
+		return {
+			label,
+			line: index + 1,
+			text,
+			normalizedLabel: normalizeSearchText(label),
+			normalizedText: normalizeSearchText(text),
+			caseSensitiveLabel: normalizeSearchTextCaseSensitive(label),
+			caseSensitiveText: normalizeSearchTextCaseSensitive(text),
+			searchText: buildIndexedSearchText(`${label} ${text}`),
+			caseSensitiveSearchText: buildCaseSensitiveSearchText(`${label} ${text}`),
+			disabled: step.getAttribute("enable") === "False"
+		};
+	});
+	const normalizedScriptId = buildIndexedSearchText(scriptId);
+	const normalizedScriptName = buildIndexedSearchText(scriptName);
+	const normalizedGroupPath = buildIndexedSearchText(groupPath);
+	const normalizedStepContent = buildIndexedSearchText(steps.map((step) => `${step.label} ${step.text}`.trim()).join(" "));
+	return {
+		id: scriptId,
+		scriptId,
+		scriptName,
+		groupPath,
+		group,
+		steps,
+		searchDoc: {
+			id: scriptId,
+			scriptId: normalizedScriptId,
+			scriptIdCaseSensitive: buildCaseSensitiveSearchText(scriptId),
+			name: normalizedScriptName,
+			nameCaseSensitive: buildCaseSensitiveSearchText(scriptName),
+			path: normalizedGroupPath,
+			pathCaseSensitive: buildCaseSensitiveSearchText(groupPath),
+			stepContent: normalizedStepContent,
+			stepContentCaseSensitive: buildCaseSensitiveSearchText(steps.map((step) => `${step.label} ${step.text}`.trim()).join(" "))
+		}
+	};
+};
+var buildTolerantSearchDocs = (entry) => {
+	const docs = [];
+	if (entry.scriptName) docs.push({
+		id: `name:${entry.scriptId}`,
+		kind: "name",
+		scriptId: entry.scriptId,
+		scriptName: entry.scriptName,
+		groupPath: entry.groupPath,
+		group: entry.group,
+		line: null,
+		label: "Script name",
+		plainText: entry.scriptName,
+		disabled: false,
+		stepText: "",
+		normalizedText: "",
+		text: entry.searchDoc.name
+	});
+	if (entry.scriptId) docs.push({
+		id: `id:${entry.scriptId}`,
+		kind: "id",
+		scriptId: entry.scriptId,
+		scriptName: entry.scriptName,
+		groupPath: entry.groupPath,
+		group: entry.group,
+		line: null,
+		label: "Script ID",
+		plainText: entry.scriptId,
+		disabled: false,
+		stepText: "",
+		normalizedText: "",
+		text: entry.searchDoc.scriptId
+	});
+	if (entry.groupPath) docs.push({
+		id: `path:${entry.scriptId}`,
+		kind: "path",
+		scriptId: entry.scriptId,
+		scriptName: entry.scriptName,
+		groupPath: entry.groupPath,
+		group: entry.group,
+		line: null,
+		label: "Path",
+		plainText: entry.groupPath,
+		disabled: false,
+		stepText: "",
+		normalizedText: "",
+		text: entry.searchDoc.path
+	});
+	for (const step of entry.steps) docs.push({
+		id: `step:${entry.scriptId}:${step.line}`,
+		kind: "step",
+		scriptId: entry.scriptId,
+		scriptName: entry.scriptName,
+		groupPath: entry.groupPath,
+		group: entry.group,
+		line: step.line,
+		label: step.label,
+		plainText: step.text || step.label,
+		disabled: step.disabled,
+		stepText: step.text,
+		normalizedText: step.normalizedText,
+		text: step.searchText
+	});
+	return docs;
+};
+var buildSearchIndex = async (scripts) => {
+	const searchIndex = createSearchIndex();
+	const tolerantSearchIndex = createTolerantSearchIndex();
+	const searchRecords = /* @__PURE__ */ new Map();
+	state.indexedScriptCount = 0;
+	for (let index = 0; index < scripts.length; index += INDEX_BATCH_SIZE) {
+		const batch = scripts.slice(index, index + INDEX_BATCH_SIZE);
+		const searchDocs = [];
+		const tolerantSearchDocs = [];
+		for (const script of batch) {
+			const entry = buildSearchIndexEntry(script);
+			searchRecords.set(entry.id, entry);
+			searchDocs.push(entry.searchDoc);
+			tolerantSearchDocs.push(...buildTolerantSearchDocs(entry));
+		}
+		searchIndex.addAll(searchDocs);
+		tolerantSearchIndex.addAll(tolerantSearchDocs);
+		state.indexedScriptCount = Math.min(index + batch.length, scripts.length);
+		updateSummary([]);
+		await waitForNextIndexBatch();
+	}
+	return {
+		searchIndex,
+		tolerantSearchIndex,
+		searchRecords
+	};
+};
+var getMatchedTermsByField = (searchResult) => {
+	const matchedTermsByField = {
+		name: /* @__PURE__ */ new Set(),
+		scriptId: /* @__PURE__ */ new Set(),
+		path: /* @__PURE__ */ new Set(),
+		stepContent: /* @__PURE__ */ new Set()
+	};
+	for (const [term, fields] of Object.entries(searchResult.match || {})) for (const field of fields) if (matchedTermsByField[field]) matchedTermsByField[field].add(term);
+	return {
+		name: Array.from(matchedTermsByField.name),
+		scriptId: Array.from(matchedTermsByField.scriptId),
+		path: Array.from(matchedTermsByField.path),
+		stepContent: Array.from(matchedTermsByField.stepContent)
+	};
+};
+var getHighlightTerms = (queryTerms, matchedTerms = []) => Array.from(new Set([...matchedTerms, ...queryTerms])).filter(Boolean);
+var fieldIncludesAllTerms = (text, queryTerms) => queryTerms.every((term) => text.includes(term));
+var fieldMatchesQuery = (text, queryTerms, searchMode) => {
+	if (!text) return false;
+	return searchMode === "all" ? fieldIncludesAllTerms(text, queryTerms) : queryTerms.some((term) => text.includes(term));
+};
+var getSearchDocField = (searchDoc, field, caseSensitive = false) => {
+	if (!caseSensitive) return searchDoc[field] || "";
+	if (field === "scriptId") return searchDoc.scriptIdCaseSensitive || "";
+	if (field === "name") return searchDoc.nameCaseSensitive || "";
+	if (field === "path") return searchDoc.pathCaseSensitive || "";
+	if (field === "stepContent") return searchDoc.stepContentCaseSensitive || "";
+	return searchDoc[field] || "";
+};
+var getStepSearchText = (step, caseSensitive = false) => caseSensitive ? step.caseSensitiveSearchText : step.searchText;
+var scriptHasMatchingArea = (script, queryTerms, searchMode, caseSensitive = false) => fieldMatchesQuery(getSearchDocField(script.searchDoc, "name", caseSensitive), queryTerms, searchMode) || fieldMatchesQuery(getSearchDocField(script.searchDoc, "scriptId", caseSensitive), queryTerms, searchMode) || fieldMatchesQuery(getSearchDocField(script.searchDoc, "path", caseSensitive), queryTerms, searchMode) || script.steps.some((step) => fieldMatchesQuery(getStepSearchText(step, caseSensitive), queryTerms, searchMode));
+var getEffectiveQueryTerms = (normalizedQuery) => {
+	const queryTerms = normalizedQuery.split(/\s+/).filter(Boolean);
+	const lastQueryTerm = queryTerms.length > 0 ? queryTerms[queryTerms.length - 1] : "";
+	if (queryTerms.length > 1 && lastQueryTerm.length < MIN_PREFIX_TERM_LENGTH) return queryTerms.slice(0, -1);
+	return queryTerms;
+};
+var shouldUsePrefixForTerm = (term) => term.length >= MIN_PREFIX_TERM_LENGTH;
+var getFuzzyValueForTerm = (term) => {
+	if (term.length < MIN_FUZZY_TERM_LENGTH) return false;
+	return .2;
+};
+var hasMatch = (entry, kind, line = null) => entry.matches.some((match) => match.kind === kind && (kind !== "step" || match.line === line));
+var getFilterOption = (filterKey) => FILTER_OPTIONS.find((option) => option.key === filterKey) || FILTER_OPTIONS[0];
+var getStepExcerptSource = (step, highlightTerms, caseSensitive = false) => {
+	const normalizedStepText = caseSensitive ? step.caseSensitiveSearchText : step.normalizedText;
+	if (normalizedStepText && highlightTerms.some((term) => normalizedStepText.includes(term))) return step.text;
+	return step.label;
+};
+var getFilterLabel = (filterKey, variant = "label") => getFilterOption(filterKey)[variant] || getFilterOption(filterKey).label;
+var getSearchModeOption = (searchModeKey) => SEARCH_MODE_OPTIONS.find((option) => option.key === searchModeKey) || SEARCH_MODE_OPTIONS[0];
+var getSearchModeLabel = (searchModeKey, variant = "label") => getSearchModeOption(searchModeKey)[variant] || getSearchModeOption(searchModeKey).label;
+var getSearchLogicOption = (searchLogicKey) => SEARCH_LOGIC_OPTIONS.find((option) => option.key === searchLogicKey) || SEARCH_LOGIC_OPTIONS[0];
+var getSearchLogicLabel = (searchLogicKey, variant = "label") => getSearchLogicOption(searchLogicKey)[variant] || getSearchLogicOption(searchLogicKey).label;
+var getSearchQueryModeOption = (searchQueryModeKey) => SEARCH_QUERY_OPTIONS.find((option) => option.key === searchQueryModeKey) || SEARCH_QUERY_OPTIONS[0];
+var getSearchQueryModeLabel = (searchQueryModeKey, variant = "label") => getSearchQueryModeOption(searchQueryModeKey)[variant] || getSearchQueryModeOption(searchQueryModeKey).label;
+var getSearchQueryValue = () => state.searchQueryMode === "regex" ? state.query : state.query.trim();
+var hasSearchQuery = () => Boolean(getSearchQueryValue());
+var getVisibleResults = () => {
+	if (state.filterMode === "all") return state.allResults;
+	return state.allResults.map((entry) => ({
+		...entry,
+		matches: entry.matches.filter((match) => match.kind === state.filterMode)
+	})).filter((entry) => entry.matches.length > 0);
+};
+var getStepMatchKey = (entry, match) => {
+	var _match$line;
+	return `${entry.scriptId}:${(_match$line = match.line) !== null && _match$line !== void 0 ? _match$line : 0}:${match.label}`;
+};
+var canToggleStepMatch = (match) => match.kind === "step" && (match.plainText || "").length > STEP_TOGGLE_MIN_LENGTH;
+var areAllVisibleResultsCollapsed = () => {
+	const visibleResults = getVisibleResults();
+	return visibleResults.length > 0 && visibleResults.every((entry) => state.collapsedResults.has(entry.scriptId));
+};
+var countMatches = (results) => results.reduce((total, entry) => total + entry.matches.length, 0);
+var updateToggleAllButton = () => {
+	if (!state.toggleAllButton) return;
+	const visibleResults = getVisibleResults();
+	const hasResults = hasSearchQuery() && visibleResults.length > 0;
+	state.toggleAllButton.disabled = !hasResults;
+	state.toggleAllButton.textContent = hasResults && areAllVisibleResultsCollapsed() ? "Show All" : "Hide All";
+};
+var toggleAllVisibleResults = () => {
+	const visibleResults = getVisibleResults();
+	if (!visibleResults.length) return;
+	const shouldShowAll = areAllVisibleResultsCollapsed();
+	const desiredVisibleCount = Math.min(state.visibleCount || PAGE_SIZE, visibleResults.length);
+	for (const entry of visibleResults) if (shouldShowAll) state.collapsedResults.delete(entry.scriptId);
+	else state.collapsedResults.add(entry.scriptId);
+	state.visibleCount = 0;
+	renderResults(true);
+	while (state.visibleCount < desiredVisibleCount) renderResults(false);
+};
+var updateFilterButtons = () => {
+	const counts = {
+		all: countMatches(state.allResults),
+		name: 0,
+		id: 0,
+		path: 0,
+		step: 0
+	};
+	for (const entry of state.allResults) for (const match of entry.matches) counts[match.kind] += 1;
+	for (const button of state.filterButtons) {
+		var _counts$filterKey;
+		const filterKey = button.dataset.filter;
+		button.classList.toggle("is-active", filterKey === state.filterMode);
+		button.setAttribute("aria-pressed", String(filterKey === state.filterMode));
+		button.title = getFilterLabel(filterKey, "summaryLabel");
+		button.innerHTML = `<span>${getFilterLabel(filterKey)}</span><span class="filter-chip-count">${(_counts$filterKey = counts[filterKey]) !== null && _counts$filterKey !== void 0 ? _counts$filterKey : 0}</span>`;
+	}
+};
+var updateSearchOptionButtons = () => {
+	const isRegexMode = state.searchQueryMode === "regex";
+	const disableSearchLogic = isRegexMode || state.caseSensitive;
+	for (const button of state.searchModeButtons) {
+		const searchMode = button.dataset.searchMode;
+		const isActive = searchMode === state.searchMode;
+		button.classList.toggle("is-active", isActive);
+		button.setAttribute("aria-pressed", String(isActive));
+		button.disabled = isRegexMode;
+		button.title = isRegexMode ? `${getSearchModeLabel(searchMode, "summaryLabel")} not used in Regex mode` : getSearchModeLabel(searchMode, "summaryLabel");
+		button.textContent = getSearchModeLabel(searchMode);
+	}
+	for (const button of state.searchLogicButtons) {
+		const searchLogic = button.dataset.searchLogic;
+		const isActive = searchLogic === state.searchLogic;
+		button.classList.toggle("is-active", isActive);
+		button.setAttribute("aria-pressed", String(isActive));
+		button.disabled = disableSearchLogic;
+		button.title = isRegexMode ? `${getSearchLogicLabel(searchLogic, "summaryLabel")} not used in Regex mode` : disableSearchLogic ? `${getSearchLogicLabel(searchLogic, "summaryLabel")} not used when case-sensitive search is active` : getSearchLogicLabel(searchLogic, "summaryLabel");
+		button.textContent = getSearchLogicLabel(searchLogic);
+	}
+	for (const button of state.searchQueryModeButtons) {
+		const searchQueryMode = button.dataset.searchQueryMode;
+		const isActive = searchQueryMode === state.searchQueryMode;
+		button.classList.toggle("is-active", isActive);
+		button.setAttribute("aria-pressed", String(isActive));
+		button.title = getSearchQueryModeLabel(searchQueryMode, "summaryLabel");
+		button.textContent = getSearchQueryModeLabel(searchQueryMode);
+	}
+	if (state.searchInput) state.searchInput.placeholder = state.searchQueryMode === "regex" ? REGEX_SEARCH_PLACEHOLDER : DEFAULT_SEARCH_PLACEHOLDER;
+};
+var updateSummary = (visibleResults) => {
+	if (!state.summaryElement) return;
+	if (state.loadError) {
+		state.summaryElement.textContent = state.loadError;
+		return;
+	}
+	if (state.regexError && hasSearchQuery()) {
+		state.summaryElement.textContent = state.regexError;
+		return;
+	}
+	if (state.isIndexing) {
+		state.summaryElement.textContent = state.scriptCount ? `Indexing ${state.indexedScriptCount}/${state.scriptCount} scripts...` : "Loading scripts...";
+		return;
+	}
+	if (!hasSearchQuery()) {
+		state.summaryElement.textContent = `${state.scriptCount} scripts loaded. Search by name, ID, path, step or argument.`;
+		return;
+	}
+	if (!visibleResults.length) {
+		state.summaryElement.textContent = state.allResults.length ? `No ${getFilterLabel(state.filterMode, "summaryLabel").toLowerCase()} match the current filter.` : "No scripts matched your search.";
+		return;
+	}
+	state.summaryElement.textContent = `${visibleResults.length} scripts - ${countMatches(visibleResults)} matches`;
+};
+var setFilterMode = (filterMode) => {
+	if (state.filterMode === filterMode) return;
+	state.filterMode = filterMode;
+	state.visibleCount = 0;
+	renderResults(true);
+};
+var setSearchMode = (searchMode) => {
+	if (state.searchMode === searchMode) return;
+	state.searchMode = searchMode;
+	updateSearchOptionButtons();
+	performSearch();
+};
+var setCaseSensitive = (caseSensitive) => {
+	if (state.caseSensitive === caseSensitive) return;
+	state.caseSensitive = caseSensitive;
+	state.regexError = "";
+	updateSearchOptionButtons();
+	performSearch();
+};
+var setSearchQueryMode = (searchQueryMode) => {
+	if (state.searchQueryMode === searchQueryMode) return;
+	state.searchQueryMode = searchQueryMode;
+	state.regexError = "";
+	updateSearchOptionButtons();
+	performSearch();
+};
+var setSearchLogic = (searchLogic) => {
+	if (state.searchLogic === searchLogic) return;
+	state.searchLogic = searchLogic;
+	updateSearchOptionButtons();
+	performSearch();
+};
+var updateSearchClearButton = () => {
+	if (!state.searchField || !state.searchClearButton || !state.searchInput) return;
+	const hasValue = Boolean(state.searchInput.value);
+	state.searchField.classList.toggle("has-value", hasValue);
+	state.searchClearButton.hidden = !hasValue;
+	state.searchClearButton.disabled = !hasValue;
+};
+var syncControlsPopoverPosition = () => {
+	if (!state.controlsPopover || !state.controlsPopoverButton || !state.controlsElement) return;
+	const viewportMargin = 12;
+	const triggerRect = state.controlsPopoverButton.getBoundingClientRect();
+	const controlsRect = state.controlsElement.getBoundingClientRect();
+	const maxPopoverWidth = Math.max(0, window.innerWidth - viewportMargin * 2);
+	const top = Math.max(viewportMargin, triggerRect.bottom - controlsRect.top + CONTROLS_POPOVER_OFFSET);
+	state.controlsPopover.style.setProperty("--controls-popover-width", `${Math.min(220, maxPopoverWidth)}px`);
+	state.controlsPopover.style.setProperty("--controls-popover-top", `${top}px`);
+	state.controlsPopover.style.setProperty("--controls-popover-left", `${Math.max(viewportMargin, triggerRect.left - controlsRect.left)}px`);
+	const measuredPopoverWidth = state.controlsPopover.hidden ? Math.min(220, maxPopoverWidth) : Math.min(state.controlsPopover.getBoundingClientRect().width || Math.min(220, maxPopoverWidth), maxPopoverWidth);
+	const left = Math.max(viewportMargin, Math.min(triggerRect.left - controlsRect.left, controlsRect.width - measuredPopoverWidth - viewportMargin));
+	state.controlsPopover.style.setProperty("--controls-popover-left", `${left}px`);
+};
+var openControlsPopover = () => {
+	if (!state.controlsPopover || !state.controlsPopoverButton) return;
+	window.clearTimeout(state.controlsPopoverCloseTimer);
+	state.controlsPopoverCloseTimer = null;
+	if (state.isControlsPopoverOpen) {
+		syncControlsPopoverPosition();
+		return;
+	}
+	state.isControlsPopoverOpen = true;
+	state.controlsPopover.hidden = false;
+	state.controlsPopover.classList.add("is-open");
+	state.controlsPopoverButton.setAttribute("aria-expanded", "true");
+	syncControlsPopoverPosition();
+};
+var closeControlsPopover = () => {
+	if (!state.controlsPopover || !state.controlsPopoverButton) return;
+	window.clearTimeout(state.controlsPopoverCloseTimer);
+	state.controlsPopoverCloseTimer = null;
+	state.isControlsPopoverOpen = false;
+	state.controlsPopover.hidden = true;
+	state.controlsPopover.classList.remove("is-open");
+	state.controlsPopoverButton.setAttribute("aria-expanded", "false");
+};
+var toggleControlsPopover = () => {
+	if (state.isControlsPopoverOpen) {
+		closeControlsPopover();
+		return;
+	}
+	openControlsPopover();
+};
+var syncControlsOffset = () => {
+	if (!state.root || !state.controlsElement) return;
+	const height = Math.ceil(state.controlsElement.getBoundingClientRect().height);
+	state.root.style.setProperty("--controls-height", `${height}px`);
+	syncControlsPopoverPosition();
+};
+var createDeepLink = (entry, line = null) => {
+	const params = new URLSearchParams({ script: entry.scriptName });
+	if (entry.group) params.set("group", entry.group);
+	if (line != null) params.set("line", String(line));
+	return `https://monkeybreadsoftware.com/?${params.toString()}`;
+};
+var createLinkedElement = ({ href, text, className, title }) => {
+	const element = document.createElement(href ? "a" : "span");
+	element.className = className;
+	element.textContent = text;
+	if (title) element.title = title;
+	if (href) {
+		element.href = href;
+		element.classList.add("result-link-indicator");
+	}
+	return element;
+};
+var addContainsMatches = (entry, script, queryTerms, searchMode) => {
+	let containsScore = 0;
+	if (script.scriptName && fieldMatchesQuery(getSearchDocField(script.searchDoc, "name", state.caseSensitive), queryTerms, searchMode) && !hasMatch(entry, "name")) {
+		entry.matches.push({
+			kind: "name",
+			label: "Script name",
+			line: null,
+			matchHtml: highlight(script.scriptName, queryTerms, state.caseSensitive),
+			plainText: script.scriptName,
+			disabled: false
+		});
+		containsScore += 5;
+	}
+	if (script.scriptId && fieldMatchesQuery(getSearchDocField(script.searchDoc, "scriptId", state.caseSensitive), queryTerms, searchMode) && !hasMatch(entry, "id")) {
+		entry.matches.push({
+			kind: "id",
+			label: "Script ID",
+			line: null,
+			matchHtml: highlight(script.scriptId, queryTerms, state.caseSensitive),
+			plainText: script.scriptId,
+			disabled: false
+		});
+		containsScore += 4;
+	}
+	if (script.groupPath && fieldMatchesQuery(getSearchDocField(script.searchDoc, "path", state.caseSensitive), queryTerms, searchMode) && !hasMatch(entry, "path")) {
+		entry.matches.push({
+			kind: "path",
+			label: "Path",
+			line: null,
+			matchHtml: highlight(script.groupPath, queryTerms, state.caseSensitive),
+			plainText: script.groupPath,
+			disabled: false
+		});
+		containsScore += 2;
+	}
+	for (const step of script.steps) {
+		if (!fieldMatchesQuery(getStepSearchText(step, state.caseSensitive), queryTerms, searchMode) || hasMatch(entry, "step", step.line)) continue;
+		const plainText = step.text || step.label;
+		entry.matches.push({
+			kind: "step",
+			label: step.label,
+			line: step.line,
+			matchHtml: highlightExcerpt(getStepExcerptSource(step, queryTerms, state.caseSensitive), queryTerms, state.caseSensitive),
+			plainText,
+			disabled: step.disabled
+		});
+		containsScore += .25;
+	}
+	return containsScore;
+};
+var getTolerantDocumentBoost = (kind, isProbablyId) => {
+	const boost = isProbablyId ? ID_SEARCH_BOOST : DEFAULT_SEARCH_BOOST;
+	if (kind === "name") return boost.name;
+	if (kind === "id") return boost.scriptId;
+	if (kind === "path") return boost.path;
+	if (kind === "step") return boost.stepContent;
+	return 1;
+};
+var searchScriptsExact = (normalizedQuery, queryTerms) => {
+	const searchQuery = queryTerms.join(" ");
+	const isProbablyId = /^\d+$/.test(normalizedQuery);
+	const requireAllTerms = state.searchMode === "all";
+	const scriptMap = /* @__PURE__ */ new Map();
+	const rawResults = state.searchIndex.search(searchQuery, {
+		boost: isProbablyId ? ID_SEARCH_BOOST : DEFAULT_SEARCH_BOOST,
+		prefix: shouldUsePrefixForTerm,
+		fuzzy: false,
+		combineWith: requireAllTerms ? "AND" : "OR"
+	});
+	for (const searchResult of rawResults) {
+		const script = state.searchRecords.get(searchResult.id);
+		if (!script || !scriptHasMatchingArea(script, queryTerms, state.searchMode)) continue;
+		const matchedTermsByField = getMatchedTermsByField(searchResult);
+		const entry = getScriptEntry(scriptMap, script.scriptId, script.scriptName, script.groupPath, script.group);
+		entry.score = searchResult.score;
+		if (script.scriptName && matchedTermsByField.name.length > 0 && fieldMatchesQuery(getSearchDocField(script.searchDoc, "name", state.caseSensitive), queryTerms, state.searchMode)) {
+			const highlightTerms = getHighlightTerms(queryTerms, matchedTermsByField.name);
+			entry.matches.push({
+				kind: "name",
+				label: "Script name",
+				line: null,
+				matchHtml: highlight(script.scriptName, highlightTerms, state.caseSensitive),
+				plainText: script.scriptName,
+				disabled: false
+			});
+		}
+		if (script.scriptId && matchedTermsByField.scriptId.length > 0 && fieldMatchesQuery(getSearchDocField(script.searchDoc, "scriptId", state.caseSensitive), queryTerms, state.searchMode)) {
+			const highlightTerms = getHighlightTerms(queryTerms, matchedTermsByField.scriptId);
+			entry.matches.push({
+				kind: "id",
+				label: "Script ID",
+				line: null,
+				matchHtml: highlight(script.scriptId, highlightTerms, state.caseSensitive),
+				plainText: script.scriptId,
+				disabled: false
+			});
+		}
+		if (script.groupPath && matchedTermsByField.path.length > 0 && fieldMatchesQuery(getSearchDocField(script.searchDoc, "path", state.caseSensitive), queryTerms, state.searchMode)) {
+			const highlightTerms = getHighlightTerms(queryTerms, matchedTermsByField.path);
+			entry.matches.push({
+				kind: "path",
+				label: "Path",
+				line: null,
+				matchHtml: highlight(script.groupPath, highlightTerms, state.caseSensitive),
+				plainText: script.groupPath,
+				disabled: false
+			});
+		}
+		if (matchedTermsByField.stepContent.length > 0) for (const step of script.steps) {
+			if (!fieldMatchesQuery(getStepSearchText(step, state.caseSensitive), queryTerms, state.searchMode) || hasMatch(entry, "step", step.line)) continue;
+			const highlightTerms = getHighlightTerms(queryTerms, matchedTermsByField.stepContent.filter((term) => step.searchText.includes(term) || step.normalizedLabel.includes(term) || step.normalizedText.includes(term)));
+			const plainText = step.text || step.label;
+			entry.matches.push({
+				kind: "step",
+				label: step.label,
+				line: step.line,
+				matchHtml: highlightExcerpt(getStepExcerptSource(step, highlightTerms, state.caseSensitive), highlightTerms, state.caseSensitive),
+				plainText,
+				disabled: step.disabled
+			});
+		}
+	}
+	for (const script of state.searchRecords.values()) {
+		if (!scriptHasMatchingArea(script, queryTerms, state.searchMode)) continue;
+		const entry = getScriptEntry(scriptMap, script.scriptId, script.scriptName, script.groupPath, script.group);
+		const containsScore = addContainsMatches(entry, script, queryTerms, state.searchMode);
+		if (containsScore > 0) entry.score = Math.max(entry.score, containsScore);
+	}
+	return Array.from(scriptMap.values()).filter((entry) => entry.matches.length > 0).sort((left, right) => right.score - left.score);
+};
+var searchScriptsTolerant = (normalizedQuery, queryTerms) => {
+	const searchQuery = queryTerms.join(" ");
+	const isProbablyId = /^\d+$/.test(normalizedQuery);
+	const requireAllTerms = state.searchMode === "all";
+	const scriptMap = /* @__PURE__ */ new Map();
+	const rawResults = state.tolerantSearchIndex.search(searchQuery, {
+		prefix: shouldUsePrefixForTerm,
+		fuzzy: getFuzzyValueForTerm,
+		combineWith: requireAllTerms ? "AND" : "OR",
+		boostDocument: (documentId, term, storedFields) => getTolerantDocumentBoost(storedFields === null || storedFields === void 0 ? void 0 : storedFields.kind, isProbablyId)
+	});
+	for (const searchResult of rawResults) {
+		const entry = getScriptEntry(scriptMap, searchResult.scriptId, searchResult.scriptName, searchResult.groupPath, searchResult.group);
+		const highlightTerms = getHighlightTerms(searchResult.queryTerms || queryTerms, searchResult.terms || []);
+		entry.score += searchResult.score;
+		if (searchResult.kind === "step") {
+			if (hasMatch(entry, "step", searchResult.line)) continue;
+			entry.matches.push({
+				kind: "step",
+				label: searchResult.label,
+				line: searchResult.line,
+				matchHtml: highlightExcerpt(getStepExcerptSource({
+					label: searchResult.label,
+					text: searchResult.stepText,
+					normalizedText: searchResult.normalizedText
+				}, highlightTerms), highlightTerms),
+				plainText: searchResult.plainText,
+				disabled: searchResult.disabled
+			});
+			continue;
+		}
+		if (hasMatch(entry, searchResult.kind)) continue;
+		entry.matches.push({
+			kind: searchResult.kind,
+			label: searchResult.label,
+			line: null,
+			matchHtml: highlight(searchResult.plainText, highlightTerms),
+			plainText: searchResult.plainText,
+			disabled: false
+		});
+	}
+	return Array.from(scriptMap.values()).filter((entry) => entry.matches.length > 0).sort((left, right) => right.score - left.score);
+};
+var searchScriptsCaseSensitive = (query) => {
+	const normalizedQuery = normalizeSearchTextCaseSensitive(query);
+	if (!normalizedQuery) return [];
+	const queryTerms = getEffectiveQueryTerms(normalizedQuery);
+	if (!queryTerms.length) return [];
+	const boost = /^\d+$/.test(normalizedQuery) ? ID_SEARCH_BOOST : DEFAULT_SEARCH_BOOST;
+	const scriptMap = /* @__PURE__ */ new Map();
+	for (const script of state.searchRecords.values()) {
+		let entry = null;
+		const ensureEntry = () => {
+			if (!entry) entry = getScriptEntry(scriptMap, script.scriptId, script.scriptName, script.groupPath, script.group);
+			return entry;
+		};
+		if (script.scriptName && fieldMatchesQuery(getSearchDocField(script.searchDoc, "name", true), queryTerms, state.searchMode)) {
+			ensureEntry().matches.push({
+				kind: "name",
+				label: "Script name",
+				line: null,
+				matchHtml: highlight(script.scriptName, queryTerms, true),
+				plainText: script.scriptName,
+				disabled: false
+			});
+			ensureEntry().score += boost.name;
+		}
+		if (script.scriptId && fieldMatchesQuery(getSearchDocField(script.searchDoc, "scriptId", true), queryTerms, state.searchMode)) {
+			ensureEntry().matches.push({
+				kind: "id",
+				label: "Script ID",
+				line: null,
+				matchHtml: highlight(script.scriptId, queryTerms, true),
+				plainText: script.scriptId,
+				disabled: false
+			});
+			ensureEntry().score += boost.scriptId;
+		}
+		if (script.groupPath && fieldMatchesQuery(getSearchDocField(script.searchDoc, "path", true), queryTerms, state.searchMode)) {
+			ensureEntry().matches.push({
+				kind: "path",
+				label: "Path",
+				line: null,
+				matchHtml: highlight(script.groupPath, queryTerms, true),
+				plainText: script.groupPath,
+				disabled: false
+			});
+			ensureEntry().score += boost.path;
+		}
+		for (const step of script.steps) {
+			if (!fieldMatchesQuery(step.caseSensitiveSearchText, queryTerms, state.searchMode)) continue;
+			const plainText = step.text || step.label;
+			ensureEntry().matches.push({
+				kind: "step",
+				label: step.label,
+				line: step.line,
+				matchHtml: highlightExcerpt(getStepExcerptSource(step, queryTerms, true), queryTerms, true),
+				plainText,
+				disabled: step.disabled
+			});
+			ensureEntry().score += boost.stepContent;
+		}
+	}
+	return Array.from(scriptMap.values()).filter((entry) => entry.matches.length > 0).sort((left, right) => right.score - left.score);
+};
+var searchScriptsRegex = (query) => {
+	const { regex, error } = buildRegexSearchPattern(query, state.caseSensitive);
+	if (!regex) {
+		state.regexError = error;
+		return [];
+	}
+	state.regexError = "";
+	const scriptMap = /* @__PURE__ */ new Map();
+	for (const script of state.searchRecords.values()) {
+		let entry = null;
+		const ensureEntry = () => {
+			if (!entry) entry = getScriptEntry(scriptMap, script.scriptId, script.scriptName, script.groupPath, script.group);
+			return entry;
+		};
+		if (regexMatchesText(script.scriptName, regex)) {
+			ensureEntry().matches.push({
+				kind: "name",
+				label: "Script name",
+				line: null,
+				matchHtml: highlightRegex(script.scriptName, regex),
+				plainText: script.scriptName,
+				disabled: false
+			});
+			ensureEntry().score += DEFAULT_SEARCH_BOOST.name;
+		}
+		if (regexMatchesText(script.scriptId, regex)) {
+			ensureEntry().matches.push({
+				kind: "id",
+				label: "Script ID",
+				line: null,
+				matchHtml: highlightRegex(script.scriptId, regex),
+				plainText: script.scriptId,
+				disabled: false
+			});
+			ensureEntry().score += DEFAULT_SEARCH_BOOST.scriptId;
+		}
+		if (regexMatchesText(script.groupPath, regex)) {
+			ensureEntry().matches.push({
+				kind: "path",
+				label: "Path",
+				line: null,
+				matchHtml: highlightRegex(script.groupPath, regex),
+				plainText: script.groupPath,
+				disabled: false
+			});
+			ensureEntry().score += DEFAULT_SEARCH_BOOST.path;
+		}
+		for (const step of script.steps) {
+			const matchesStepText = regexMatchesText(step.text, regex);
+			const matchesStepLabel = regexMatchesText(step.label, regex);
+			if (!matchesStepText && !matchesStepLabel) continue;
+			ensureEntry().matches.push({
+				kind: "step",
+				label: step.label,
+				line: step.line,
+				matchHtml: highlightRegex(matchesStepText ? step.text : step.label, regex),
+				plainText: step.text || step.label,
+				disabled: step.disabled
+			});
+			ensureEntry().score += DEFAULT_SEARCH_BOOST.stepContent;
+		}
+	}
+	return Array.from(scriptMap.values()).filter((entry) => entry.matches.length > 0).sort((left, right) => right.score - left.score);
+};
+var searchScripts = (query) => {
+	if (!query) {
+		state.regexError = "";
+		return [];
+	}
+	if (state.searchQueryMode === "regex") return searchScriptsRegex(query);
+	state.regexError = "";
+	if (state.caseSensitive) return searchScriptsCaseSensitive(query);
+	const normalizedQuery = normalizeSearchText(query);
+	if (!normalizedQuery || !state.searchIndex) {
+		state.regexError = "";
+		return [];
+	}
+	const queryTerms = getEffectiveQueryTerms(normalizedQuery);
+	if (!queryTerms.length) return [];
+	if (state.searchLogic === "tolerant") {
+		if (!state.tolerantSearchIndex) return [];
+		return searchScriptsTolerant(normalizedQuery, queryTerms);
+	}
+	return searchScriptsExact(normalizedQuery, queryTerms);
+};
+var setEmptyState = (message) => {
+	if (!state.emptyElement) return;
+	if (!message) {
+		state.emptyElement.hidden = true;
+		state.emptyElement.textContent = "";
+		return;
+	}
+	state.emptyElement.hidden = false;
+	state.emptyElement.textContent = message;
+};
+var updateCopyButton = () => {
+	if (!state.copyButton) return;
+	const hasResults = getVisibleResults().length > 0;
+	state.copyButton.disabled = !hasResults;
+	if (!hasResults) state.copyButton.textContent = "Copy results";
+};
+var buildResultsText = () => {
+	var _state$copySummaryChe;
+	const visibleResults = getVisibleResults();
+	const useSummaryOnly = Boolean((_state$copySummaryChe = state.copySummaryCheckbox) === null || _state$copySummaryChe === void 0 ? void 0 : _state$copySummaryChe.checked);
+	const getCondensedPreview = (text) => {
+		const normalizedText = String(text || "").replace(/\s+/g, " ").trim();
+		if (!normalizedText) return "";
+		if (normalizedText.length <= COPY_SUMMARY_PREVIEW_LENGTH) return normalizedText;
+		return `${normalizedText.slice(0, COPY_SUMMARY_PREVIEW_LENGTH).trimEnd()}...`;
+	};
+	if (!visibleResults.length) return "";
+	const output = [];
+	for (const entry of visibleResults) {
+		output.push(`${entry.groupPath ? `${entry.groupPath} > ` : ""}${entry.scriptName} [${entry.scriptId}]`);
+		for (const match of entry.matches) if (match.kind === "step") {
+			const stepPrefix = `  - ${match.disabled ? "// " : ""}${match.label}${match.line != null ? ` - Line ${match.line}` : ""}`;
+			const condensedPreview = getCondensedPreview(match.plainText);
+			if (useSummaryOnly) {
+				output.push(stepPrefix);
+				if (condensedPreview) output.push(`  - Contents: ${condensedPreview}`);
+			} else output.push(`${stepPrefix}: ${match.plainText}`);
+		} else output.push(`  - ${match.label}: ${match.plainText}`);
+		output.push("");
+	}
+	return output.join("\n");
+};
+var copyResults = async () => {
+	var _navigator$clipboard;
+	const text = buildResultsText();
+	if (!text || !((_navigator$clipboard = navigator.clipboard) === null || _navigator$clipboard === void 0 ? void 0 : _navigator$clipboard.writeText)) return;
+	await navigator.clipboard.writeText(text);
+	state.copyButton.textContent = "Copied";
+	window.clearTimeout(state.copyResetTimer);
+	state.copyResetTimer = window.setTimeout(() => {
+		if (state.copyButton) state.copyButton.textContent = "Copy results";
+	}, 1200);
+};
+var scheduleControlsPopoverClose = () => {
+	window.clearTimeout(state.controlsPopoverCloseTimer);
+	state.controlsPopoverCloseTimer = window.setTimeout(() => {
+		state.controlsPopoverCloseTimer = null;
+		closeControlsPopover();
+	}, CONTROLS_POPOVER_CLOSE_DELAY_MS);
+};
+var renderResultGroup = (entry) => {
+	const article = document.createElement("article");
+	article.className = "result-card";
+	const isCollapsed = state.collapsedResults.has(entry.scriptId);
+	if (isCollapsed) article.classList.add("is-collapsed");
+	const header = document.createElement("header");
+	header.className = "result-header";
+	const headerMain = document.createElement("div");
+	headerMain.className = "result-head-main";
+	const pathHeader = document.createElement("div");
+	pathHeader.className = "result-path";
+	pathHeader.textContent = entry.groupPath || "Root level script";
+	headerMain.appendChild(pathHeader);
+	const scriptRow = document.createElement("div");
+	scriptRow.className = "result-title-row";
+	const scriptLink = createDeepLink(entry);
+	scriptRow.appendChild(createLinkedElement({
+		href: scriptLink,
+		text: `${entry.scriptName} - ${entry.scriptId}`,
+		className: "result-script-link",
+		title: "Script name and ID"
+	}));
+	const hitCount = document.createElement("span");
+	hitCount.className = "result-hit-count";
+	hitCount.textContent = `${entry.matches.length} ${entry.matches.length === 1 ? "match" : "matches"}`;
+	headerMain.appendChild(scriptRow);
+	headerMain.appendChild(hitCount);
+	header.appendChild(headerMain);
+	const toggleButton = document.createElement("button");
+	toggleButton.type = "button";
+	toggleButton.className = "result-toggle";
+	header.appendChild(toggleButton);
+	article.appendChild(header);
+	const body = document.createElement("div");
+	body.className = "result-body";
+	body.hidden = isCollapsed;
+	const items = document.createElement("div");
+	items.className = "result-items";
+	for (const match of entry.matches) {
+		const item = document.createElement("section");
+		item.className = `result-item result-item--${match.kind}${match.disabled ? " is-disabled" : ""}`;
+		const topRow = document.createElement("div");
+		topRow.className = "result-item-top";
+		const kind = document.createElement("span");
+		kind.className = `result-kind result-kind--${match.kind}`;
+		kind.textContent = match.kind === "step" ? "Step" : match.label;
+		topRow.appendChild(kind);
+		if (match.kind === "step") {
+			const stepMatchKey = getStepMatchKey(entry, match);
+			const canToggleStep = canToggleStepMatch(match);
+			const isStepExpanded = state.expandedStepMatches.has(stepMatchKey);
+			const stepLabel = `${match.disabled ? "// " : ""}${match.label}${match.line != null ? ` - Line ${match.line}` : ""}`;
+			topRow.appendChild(createLinkedElement({
+				href: createDeepLink(entry, match.line),
+				text: stepLabel,
+				className: "result-step-link"
+			}));
+			if (canToggleStep) {
+				const stepToggleButton = document.createElement("button");
+				stepToggleButton.type = "button";
+				stepToggleButton.className = "result-item-toggle";
+				stepToggleButton.textContent = isStepExpanded ? "Less" : "More";
+				stepToggleButton.setAttribute("aria-expanded", String(isStepExpanded));
+				stepToggleButton.addEventListener("click", () => {
+					if (state.expandedStepMatches.has(stepMatchKey)) state.expandedStepMatches.delete(stepMatchKey);
+					else state.expandedStepMatches.add(stepMatchKey);
+					rerenderVisibleResults();
+				});
+				topRow.appendChild(stepToggleButton);
+			}
+			item.appendChild(topRow);
+			const excerpt = document.createElement("div");
+			excerpt.className = "result-match result-match--selectable";
+			excerpt.style.setProperty("--step-preview-lines", String(STEP_PREVIEW_MAX_LINES));
+			if (canToggleStep) {
+				excerpt.classList.add("result-match--collapsible");
+				excerpt.classList.toggle("is-expanded", isStepExpanded);
+			}
+			excerpt.tabIndex = 0;
+			excerpt.setAttribute("role", "button");
+			excerpt.setAttribute("aria-pressed", "false");
+			excerpt.innerHTML = match.matchHtml;
+			const selectExcerpt = () => {
+				var _state$resultsElement;
+				if (excerpt.classList.contains("is-selected")) return;
+				const selectedExcerpt = (_state$resultsElement = state.resultsElement) === null || _state$resultsElement === void 0 ? void 0 : _state$resultsElement.querySelector(".result-match--selectable.is-selected");
+				if (selectedExcerpt instanceof HTMLElement) {
+					selectedExcerpt.classList.remove("is-selected");
+					selectedExcerpt.setAttribute("aria-pressed", "false");
+				}
+				excerpt.classList.add("is-selected");
+				excerpt.setAttribute("aria-pressed", "true");
+			};
+			excerpt.addEventListener("click", (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				selectExcerpt();
+			});
+			excerpt.addEventListener("keydown", (event) => {
+				if (event.key !== "Enter" && event.key !== " ") return;
+				event.preventDefault();
+				selectExcerpt();
+			});
+			item.appendChild(excerpt);
+		} else {
+			const value = document.createElement("div");
+			value.className = "result-inline-match";
+			value.innerHTML = match.matchHtml;
+			topRow.appendChild(value);
+			item.appendChild(topRow);
+		}
+		items.appendChild(item);
+	}
+	body.appendChild(items);
+	article.appendChild(body);
+	const syncCollapsedState = () => {
+		const collapsed = state.collapsedResults.has(entry.scriptId);
+		article.classList.toggle("is-collapsed", collapsed);
+		body.hidden = collapsed;
+		toggleButton.textContent = collapsed ? "Show" : "Hide";
+		toggleButton.setAttribute("aria-expanded", String(!collapsed));
+	};
+	toggleButton.addEventListener("click", () => {
+		if (state.collapsedResults.has(entry.scriptId)) state.collapsedResults.delete(entry.scriptId);
+		else state.collapsedResults.add(entry.scriptId);
+		syncCollapsedState();
+		updateToggleAllButton();
+	});
+	syncCollapsedState();
+	return article;
+};
+var renderResults = (reset = false) => {
+	if (!state.resultsElement || !state.loadMoreButton) return;
+	if (reset) state.resultsElement.innerHTML = "";
+	const visibleResults = getVisibleResults();
+	updateSearchOptionButtons();
+	updateFilterButtons();
+	if (state.loadError) {
+		state.loadMoreButton.hidden = true;
+		setEmptyState(state.loadError);
+		updateSummary([]);
+		updateCopyButton();
+		updateToggleAllButton();
+		return;
+	}
+	if (!hasSearchQuery()) {
+		state.loadMoreButton.hidden = true;
+		setEmptyState("");
+		updateSummary([]);
+		updateCopyButton();
+		updateToggleAllButton();
+		return;
+	}
+	if (state.regexError) {
+		state.loadMoreButton.hidden = true;
+		setEmptyState(state.regexError);
+		updateSummary([]);
+		updateCopyButton();
+		updateToggleAllButton();
+		return;
+	}
+	if (!visibleResults.length) {
+		state.loadMoreButton.hidden = true;
+		setEmptyState(state.allResults.length ? `No ${getFilterLabel(state.filterMode, "summaryLabel").toLowerCase()} match the current filter.` : "No scripts matched your search.");
+		updateSummary([]);
+		updateCopyButton();
+		updateToggleAllButton();
+		return;
+	}
+	setEmptyState("");
+	const end = Math.min(state.visibleCount + PAGE_SIZE, visibleResults.length);
+	for (let index = state.visibleCount; index < end; index += 1) state.resultsElement.appendChild(renderResultGroup(visibleResults[index]));
+	state.visibleCount = end;
+	state.loadMoreButton.hidden = state.visibleCount >= visibleResults.length;
+	if (!state.loadMoreButton.hidden) state.loadMoreButton.textContent = `Show more (${visibleResults.length - state.visibleCount} remaining)`;
+	updateSummary(visibleResults);
+	updateCopyButton();
+	updateToggleAllButton();
+	syncControlsOffset();
+};
+var rerenderVisibleResults = () => {
+	const desiredVisibleCount = state.visibleCount;
+	state.visibleCount = 0;
+	renderResults(true);
+	while (state.visibleCount < desiredVisibleCount) renderResults(false);
+};
+var performSearch = () => {
+	window.clearTimeout(state.searchTimer);
+	state.searchTimer = null;
+	updateSearchClearButton();
+	const query = getSearchQueryValue();
+	if (state.isIndexing) {
+		state.allResults = [];
+		state.visibleCount = 0;
+		renderResults(true);
+		return;
+	}
+	state.allResults = searchScripts(query);
+	state.visibleCount = 0;
+	renderResults(true);
+};
+var applyBase64Data = async (base64Data) => {
+	state.base64Data = normalizeBase64(base64Data);
+	state.isIndexing = true;
+	state.loadError = "";
+	state.regexError = "";
+	state.scriptCount = 0;
+	state.indexedScriptCount = 0;
+	state.searchIndex = null;
+	state.tolerantSearchIndex = null;
+	state.searchRecords = /* @__PURE__ */ new Map();
+	state.allResults = [];
+	state.visibleCount = 0;
+	closeControlsPopover();
+	const { xmlDoc, scripts } = parseXmlDocument(state.base64Data);
+	state.xmlDoc = xmlDoc;
+	state.scripts = scripts;
+	state.scriptCount = state.scripts.length;
+	renderResults(true);
+	if (!state.xmlDoc) {
+		state.base64Data = "";
+		state.scripts = [];
+		state.isIndexing = false;
+		state.loadError = "Could not parse XML data.";
+		renderResults(true);
+		return;
+	}
+	const { searchIndex, tolerantSearchIndex, searchRecords } = await buildSearchIndex(state.scripts);
+	state.searchIndex = searchIndex;
+	state.tolerantSearchIndex = tolerantSearchIndex;
+	state.searchRecords = searchRecords;
+	state.base64Data = "";
+	state.xmlDoc = null;
+	state.scripts = [];
+	state.isIndexing = false;
+	state.indexedScriptCount = state.scriptCount;
+	performSearch();
+};
+var mountScriptSearchApp = (rootElement) => {
+	var _state$caseSensitiveC;
+	state.root = rootElement;
+	state.root.dataset.version = state.version;
+	state.root.innerHTML = `
+    <main class="app-shell">
+      <section class="controls-shell">
+        <div class="controls-grid">
+          <div class="search-row">
+            <div class="search-field">
+              <input id="search" class="search-input" type="search" placeholder="Search script names, IDs, paths, steps and arguments" autocomplete="off" spellcheck="false" />
+              <button class="search-clear-button" type="button" aria-label="Clear search" hidden>&times;</button>
+            </div>
+            <button class="controls-popover-toggle" type="button" aria-controls="controls-popover" aria-haspopup="menu" aria-label="Open actions menu" aria-expanded="false">
+              <svg class="controls-popover-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+                <circle cx="10" cy="4" r="1.8"></circle>
+                <circle cx="10" cy="10" r="1.8"></circle>
+                <circle cx="10" cy="16" r="1.8"></circle>
+              </svg>
+            </button>
+          </div>
+          <div class="controls-meta">
+            <div class="search-options" aria-label="Search options">
+              <div class="search-option-group">
+                <span class="search-option-label">OPTIONS:</span>
+                <span class="search-option-label">Logic</span>
+                <div class="search-option-switch" role="group" aria-label="Search logic">
+                  ${SEARCH_LOGIC_OPTIONS.map(({ key, label }) => `<button class="search-option-chip${key === state.searchLogic ? " is-active" : ""}" type="button" data-search-logic="${key}" aria-pressed="${key === state.searchLogic}" title="${getSearchLogicLabel(key, "summaryLabel")}">${label}</button>`).join("")}
+                </div>
+              </div>
+              <div class="search-option-group">
+                <span class="search-option-label">Terms</span>
+                <div class="search-option-switch" role="group" aria-label="Term matching">
+                  ${SEARCH_MODE_OPTIONS.map(({ key, label }) => `<button class="search-option-chip${key === state.searchMode ? " is-active" : ""}" type="button" data-search-mode="${key}" aria-pressed="${key === state.searchMode}" title="${getSearchModeLabel(key, "summaryLabel")}">${label}</button>`).join("")}
+                </div>
+              </div>
+              <div class="search-option-group">
+                <span class="search-option-label">Query</span>
+                <div class="search-option-switch" role="group" aria-label="Query type">
+                  ${SEARCH_QUERY_OPTIONS.map(({ key, label }) => `<button class="search-option-chip${key === state.searchQueryMode ? " is-active" : ""}" type="button" data-search-query-mode="${key}" aria-pressed="${key === state.searchQueryMode}" title="${getSearchQueryModeLabel(key, "summaryLabel")}">${label}</button>`).join("")}
+                </div>
+              </div>
+            </div>
+            <div class="filter-row" aria-label="Result filters">
+              <span class="search-option-label">FILTER:</span>
+              ${FILTER_OPTIONS.map(({ key, label }) => `<button class="filter-chip${key === state.filterMode ? " is-active" : ""}" type="button" data-filter="${key}" aria-pressed="${key === state.filterMode}" title="${getFilterLabel(key, "summaryLabel")}"><span>${label}</span><span class="filter-chip-count">0</span></button>`).join("")}
+            </div>
+          </div>
+          <div id="controls-popover" class="controls-popover" role="menu" hidden>
+            <div class="controls-popover-panel">
+              <div class="controls-popover-actions">
+                <button class="toggle-all-button" type="button" data-close-popover-on-click="true">Hide All</button>
+              <label class="case-sensitive-option">
+                  <input class="case-sensitive-checkbox" data-close-popover-on-click="true" type="checkbox"${state.caseSensitive ? " checked" : ""} />
+                  <span>Case-sensitive search</span>
+                </label>
+              </div>
+              <div class="controls-popover-separator" aria-hidden="true"></div>
+              <div class="controls-popover-actions controls-popover-actions--copy">
+                <button class="copy-button" type="button" data-close-popover-on-click="true">Copy results</button>
+                <label class="copy-summary-option">
+                  <input class="copy-summary-checkbox" type="checkbox" />
+                  <span>Shortened results only</span>
+                </label>
+              </div>
+            </div>
+          </div>
+          <div class="results-summary" aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="results-shell">
+        <div class="empty-state" hidden></div>
+        <div class="results-list"></div>
+        <button class="load-more-button" type="button" hidden>Show more</button>
+      </section>
+    </main>
+  `;
+	state.controlsElement = state.root.querySelector(".controls-shell");
+	state.optionsElement = state.root.querySelector(".search-options");
+	state.searchField = state.root.querySelector(".search-field");
+	state.searchInput = state.root.querySelector(".search-input");
+	state.searchClearButton = state.root.querySelector(".search-clear-button");
+	state.controlsPopoverButton = state.root.querySelector(".controls-popover-toggle");
+	state.controlsPopover = state.root.querySelector(".controls-popover");
+	state.searchLogicButtons = Array.from(state.root.querySelectorAll("[data-search-logic]"));
+	state.searchModeButtons = Array.from(state.root.querySelectorAll("[data-search-mode]"));
+	state.searchQueryModeButtons = Array.from(state.root.querySelectorAll("[data-search-query-mode]"));
+	state.copyButton = state.root.querySelector(".copy-button");
+	state.copySummaryCheckbox = state.root.querySelector(".copy-summary-checkbox");
+	state.caseSensitiveCheckbox = state.root.querySelector(".case-sensitive-checkbox");
+	state.toggleAllButton = state.root.querySelector(".toggle-all-button");
+	state.filterButtons = Array.from(state.root.querySelectorAll(".filter-chip"));
+	state.summaryElement = state.root.querySelector(".results-summary");
+	state.emptyElement = state.root.querySelector(".empty-state");
+	state.resultsElement = state.root.querySelector(".results-list");
+	state.loadMoreButton = state.root.querySelector(".load-more-button");
+	state.isControlsPopoverOpen = false;
+	state.controlsPopover.hidden = true;
+	state.searchInput.addEventListener("input", (event) => {
+		state.query = event.target.value;
+		updateSearchClearButton();
+		window.clearTimeout(state.searchTimer);
+		state.searchTimer = window.setTimeout(() => {
+			performSearch();
+		}, SEARCH_INPUT_DEBOUNCE_MS);
+	});
+	state.searchClearButton.addEventListener("click", () => {
+		state.query = "";
+		state.searchInput.value = "";
+		updateSearchClearButton();
+		performSearch();
+		state.searchInput.focus();
+	});
+	state.controlsPopoverButton.addEventListener("click", () => {
+		toggleControlsPopover();
+	});
+	document.addEventListener("click", (event) => {
+		if (!state.isControlsPopoverOpen) return;
+		const target = event.target;
+		if (!(target instanceof Node)) return;
+		if (state.controlsPopover.contains(target) || state.controlsPopoverButton.contains(target)) return;
+		closeControlsPopover();
+	});
+	document.addEventListener("keydown", (event) => {
+		if (event.key !== "Escape") return;
+		closeControlsPopover();
+	});
+	state.controlsPopover.addEventListener("click", (event) => {
+		if (!event.target.closest(CLOSE_POPOVER_ON_CLICK_SELECTOR)) return;
+		scheduleControlsPopoverClose();
+	});
+	state.copyButton.addEventListener("click", () => {
+		copyResults();
+	});
+	state.toggleAllButton.addEventListener("click", () => {
+		toggleAllVisibleResults();
+	});
+	(_state$caseSensitiveC = state.caseSensitiveCheckbox) === null || _state$caseSensitiveC === void 0 || _state$caseSensitiveC.addEventListener("change", (event) => {
+		setCaseSensitive(Boolean(event.target.checked));
+	});
+	for (const button of state.searchLogicButtons) button.addEventListener("click", () => {
+		setSearchLogic(button.dataset.searchLogic || "exact");
+	});
+	for (const button of state.searchModeButtons) button.addEventListener("click", () => {
+		setSearchMode(button.dataset.searchMode || "all");
+	});
+	for (const button of state.searchQueryModeButtons) button.addEventListener("click", () => {
+		setSearchQueryMode(button.dataset.searchQueryMode || "text");
+	});
+	for (const button of state.filterButtons) button.addEventListener("click", () => {
+		setFilterMode(button.dataset.filter || "all");
+	});
+	state.loadMoreButton.addEventListener("click", () => {
+		renderResults(false);
+	});
+	if (typeof ResizeObserver === "function") {
+		var _state$controlsResize;
+		(_state$controlsResize = state.controlsResizeObserver) === null || _state$controlsResize === void 0 || _state$controlsResize.disconnect();
+		state.controlsResizeObserver = new ResizeObserver(() => {
+			syncControlsOffset();
+		});
+		state.controlsResizeObserver.observe(state.controlsElement);
+	} else window.addEventListener("resize", syncControlsOffset);
+	applyBase64Data(state.base64Data);
+	syncControlsOffset();
+	updateSearchOptionButtons();
+	updateSearchClearButton();
+	updateCopyButton();
+	updateToggleAllButton();
+	state.searchInput.focus();
+};
+//#endregion
+//#region src/main.js
+window.addEventListener("DOMContentLoaded", () => {
+	const appElement = document.getElementById("app");
+	if (!appElement) return;
+	mountScriptSearchApp(appElement);
+});
+//#endregion</script><style rel="stylesheet" crossorigin>:root {
+  font-family:
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  line-height: 1.5;
+  font-weight: 400;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: #13202b;
+  background-color: #eef3f7;
+  --bg: #eef3f7;
+  --panel: #ffffff;
+  --panel-alt: #f6f9fb;
+  --panel-muted: #edf3f7;
+  --border: #d8e1e8;
+  --border-strong: #bcc9d4;
+  --text: #13202b;
+  --muted: #5d7182;
+  --accent: #177ca8;
+  --accent-strong: #0e5f82;
+  --accent-soft: rgba(23, 124, 168, 0.1);
+  --highlight: #fff0a8;
+  --danger-soft: #fff2f0;
+  --shadow: 0 10px 24px rgba(17, 40, 58, 0.06);
+  --shell-padding: 12px;
+  --button-height: 42px;
+  --chip-height: 30px;
+  --button-min-width: 116px;
+  --button-padding-x: 14px;
+  --chip-padding-x: 8px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+}
+
+html {
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+  /* scrollbar-width: thin;  */
+  scrollbar-color: var(--border-strong) var(--panel-alt);
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--panel-alt);
+}
+
+::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  border: 3px solid var(--panel-alt);
+  background: linear-gradient(180deg, var(--border-strong), #9eb0bf);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, var(--accent), var(--accent-strong));
+}
+
+button,
+input {
+  font: inherit;
+}
+
+a {
+  color: inherit;
+}
+
+#app {
+  min-height: 100vh;
+  --controls-height: 0px;
+}
+
+.app-shell {
+  width: min(1440px, 100%);
+  margin: 0 auto;
+  padding: 0 var(--shell-padding) 24px;
+}
+
+.controls-shell {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(1440px, 100%);
+  z-index: 10;
+  display: grid;
+  gap: 10px;
+  margin-bottom: 0;
+  padding: var(--shell-padding) var(--shell-padding) 12px;
+  background: var(--bg);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 1px 0 rgba(188, 201, 212, 0.72);
+}
+
+.controls-shell::after {
+  content: "";
+  position: absolute;
+  left: var(--shell-padding);
+  right: var(--shell-padding);
+  bottom: -14px;
+  height: 14px;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(17, 40, 58, 0.1),
+    rgba(17, 40, 58, 0)
+  );
+  opacity: 0.28;
+}
+
+.controls-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "search"
+    "meta"
+    "summary";
+  gap: 10px;
+  align-items: start;
+}
+
+.controls-meta {
+  grid-area: meta;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  align-items: flex-start;
+}
+
+.search-row {
+  grid-area: search;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+}
+
+.search-field {
+  position: relative;
+}
+
+.search-input {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  padding: 8px 42px 8px 10px;
+  background: rgba(255, 255, 255, 0.95);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.search-input::-webkit-search-cancel-button,
+.search-input::-webkit-search-decoration,
+.search-input::-webkit-search-results-button,
+.search-input::-webkit-search-results-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+.search-input:hover {
+  border-color: var(--border-strong);
+}
+
+.search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--panel);
+}
+
+.search-clear-button {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 24px;
+  transform: translateY(-50%);
+  transition:
+    color 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.search-clear-button:hover {
+  color: #184da6;
+}
+
+.search-clear-button[hidden] {
+  display: none;
+}
+
+.controls-popover-toggle,
+.copy-button,
+.toggle-all-button {
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: var(--shadow);
+  transition:
+    border-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.controls-popover-toggle {
+  width: var(--button-height);
+  min-height: var(--button-height);
+  min-width: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.controls-popover-icon {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+
+.controls-popover {
+  position: fixed;
+  inset: auto auto auto auto;
+  top: var(--controls-popover-top, 56px);
+  left: var(--controls-popover-left, 12px);
+  width: var(--controls-popover-width, min(220px, calc(100vw - 24px)));
+  max-width: calc(100vw - 24px);
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--text);
+  z-index: 20;
+  box-shadow: 0 18px 42px rgba(17, 40, 58, 0.18);
+}
+
+.controls-popover[hidden] {
+  display: none;
+}
+
+.controls-popover::backdrop {
+  background: transparent;
+}
+
+.controls-popover-panel {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+}
+
+.controls-popover-actions {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.controls-popover-separator {
+  height: 1px;
+  background: var(--border);
+}
+
+.copy-summary-option,
+.case-sensitive-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.copy-summary-checkbox,
+.case-sensitive-checkbox {
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+}
+
+.copy-button {
+  min-width: 0;
+  min-height: var(--button-height);
+  padding: 0 var(--button-padding-x);
+}
+
+.toggle-all-button {
+  min-width: 0;
+  min-height: var(--button-height);
+}
+
+.controls-popover .copy-button,
+.controls-popover .toggle-all-button {
+  width: 100%;
+  min-height: var(--button-height);
+  padding: 0 var(--button-padding-x);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.search-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.controls-meta > .search-options,
+.controls-meta > .filter-row {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.search-option-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.search-option-label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.filter-row > .search-option-label {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--chip-height);
+}
+
+.search-option-switch {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  background: transparent;
+}
+
+.search-option-chip,
+.filter-chip {
+  min-height: var(--chip-height);
+  padding: 0 var(--chip-padding-x);
+}
+
+.search-option-chip,
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--chip-height);
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    color 0.18s ease;
+}
+
+.search-option-chip {
+  min-width: 60px;
+  justify-content: center;
+  padding: 0 10px;
+  line-height: 1;
+  position: relative;
+}
+
+.search-option-chip + .search-option-chip {
+  margin-left: -1px;
+}
+
+.search-option-chip.is-active {
+  z-index: 1;
+}
+
+.search-option-chip:hover,
+.filter-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.search-option-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--muted);
+}
+
+.search-option-chip:disabled.is-active {
+  opacity: 0.7;
+  background: rgba(53, 110, 214, 0.08);
+}
+
+.search-option-chip.is-active,
+.filter-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.filter-chip-count {
+  min-width: 18px;
+  padding: 1px 4px;
+  background: rgba(19, 32, 43, 0.08);
+  color: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.results-summary {
+  grid-area: summary;
+  min-height: 20px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+}
+
+.controls-popover-toggle:hover:not(:disabled),
+.copy-button:hover:not(:disabled),
+.toggle-all-button:hover:not(:disabled),
+.load-more-button:hover,
+.result-toggle:hover,
+.result-item-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  /* transform: translateY(-1px); */
+}
+
+.controls-popover-toggle:disabled,
+.copy-button:disabled,
+.toggle-all-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.results-shell {
+  display: grid;
+  gap: 10px;
+  padding-top: calc(var(--controls-height) + 14px);
+}
+
+.empty-state {
+  padding: 14px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--muted);
+}
+
+.results-list {
+  display: grid;
+  gap: 8px;
+}
+
+.result-card {
+  position: relative;
+  overflow: visible;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.result-header {
+  position: sticky;
+  top: var(--controls-height);
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-alt);
+  box-shadow: 0 1px 0 rgba(188, 201, 212, 0.9);
+}
+
+.result-head-main {
+  min-width: 0;
+}
+
+.result-path {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.result-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.result-title-cluster {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.result-script-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3em;
+  min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  font-size: clamp(0.95rem, 1.2vw, 1.1rem);
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--accent-strong);
+  text-decoration: none;
+  transition:
+    background-color 0.18s ease,
+    box-shadow 0.18s ease,
+    color 0.18s ease;
+}
+
+.result-script-id {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: auto;
+  padding: 2px 6px;
+  border: 1px solid rgba(23, 124, 168, 0.18);
+  border-radius: 0;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+}
+
+.result-hit-count {
+  display: inline-block;
+  margin-top: 6px;
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.result-toggle {
+  min-width: 58px;
+  min-height: 32px;
+  padding: 0 10px;
+}
+
+.result-toggle,
+.result-item-toggle,
+.load-more-button {
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.result-item-toggle {
+  margin-left: auto;
+  min-width: 52px;
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.result-item-toggle:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(23, 124, 168, 0.14);
+  color: var(--accent);
+}
+
+.result-body {
+  padding: 8px 12px 12px;
+}
+
+.result-items {
+  display: grid;
+  gap: 3px;
+}
+
+.result-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--panel);
+}
+
+.result-item.is-disabled {
+  border-style: dashed;
+  background: var(--panel-alt);
+}
+
+.result-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.result-kind {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.result-kind--step {
+  color: var(--accent-strong);
+}
+
+.result-step-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28em;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background-color 0.18s ease,
+    box-shadow 0.18s ease,
+    color 0.18s ease;
+}
+
+.result-link-indicator::after {
+  content: "";
+  display: inline-block;
+  width: 0.42em;
+  height: 0.42em;
+  flex-shrink: 0;
+  margin-left: 0.08em;
+  margin-right: 0.1em;
+  border-top: 2px solid var(--accent);
+  border-right: 2px solid var(--accent);
+  opacity: 0.9;
+  transform: translateY(-0.02em) rotate(45deg);
+}
+
+.result-inline-match {
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.result-script-link:hover,
+.result-step-link:hover,
+.result-script-link:focus-visible,
+.result-step-link:focus-visible {
+  text-decoration: none;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(23, 124, 168, 0.22);
+}
+
+.result-script-link:focus-visible,
+.result-step-link:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px rgba(23, 124, 168, 0.22),
+    0 0 0 2px rgba(23, 124, 168, 0.14);
+}
+
+.result-match {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  margin-top: 6px;
+  padding: 8px 9px;
+  border-left: 2px solid var(--accent);
+  background: var(--panel-alt);
+  color: var(--text);
+  font-family:
+    ui-monospace, SFMono-Regular, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.result-match--collapsible {
+  position: relative;
+  overflow: hidden;
+}
+
+.result-match--collapsible:not(.is-expanded) {
+  max-height: calc(1.45em * var(--step-preview-lines, 6) + 16px);
+}
+
+.result-match--collapsible:not(.is-expanded)::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2.8em;
+  background: linear-gradient(
+    to bottom,
+    rgba(245, 248, 252, 0),
+    rgba(245, 248, 252, 0.92) 55%,
+    rgba(245, 248, 252, 1)
+  );
+  pointer-events: none;
+}
+
+.result-match--selectable {
+  cursor: pointer;
+  transition:
+    background-color 0.18s ease,
+    border-left-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.result-match--selectable:hover {
+  background: #eef5fb;
+}
+
+.result-match--selectable:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(23, 124, 168, 0.18);
+}
+
+.result-match--selectable.is-selected {
+  border-left-color: var(--accent-strong);
+  background: #e3eef9;
+  box-shadow: inset 0 0 0 1px rgba(23, 124, 168, 0.16);
+}
+
+.result-match--selectable.is-selected.result-match--collapsible:not(.is-expanded)::after {
+  background: linear-gradient(
+    to bottom,
+    rgba(227, 238, 249, 0),
+    rgba(227, 238, 249, 0.92) 55%,
+    rgba(227, 238, 249, 1)
+  );
+}
+
+.result-item.is-disabled .result-step-link {
+  color: var(--muted);
+}
+
+.result-item.is-disabled .result-step-link.result-link-indicator::after {
+  color: var(--muted);
+}
+
+.result-item.is-disabled .result-match {
+  border-left-color: var(--border-strong);
+  background: var(--panel-alt);
+  color: var(--muted);
+}
+
+.result-item.is-disabled .result-match--selectable.is-selected {
+  border-left-color: var(--accent-strong);
+  background: #e3eef9;
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px rgba(23, 124, 168, 0.16);
+}
+
+.result-item.is-disabled .result-match--collapsible:not(.is-expanded)::after {
+  background: linear-gradient(
+    to bottom,
+    rgba(248, 250, 252, 0),
+    rgba(248, 250, 252, 0.92) 55%,
+    rgba(248, 250, 252, 1)
+  );
+}
+
+.result-item.is-disabled
+  .result-match--selectable.is-selected.result-match--collapsible:not(.is-expanded)::after {
+  background: linear-gradient(
+    to bottom,
+    rgba(227, 238, 249, 0),
+    rgba(227, 238, 249, 0.92) 55%,
+    rgba(227, 238, 249, 1)
+  );
+}
+
+.result-item.is-disabled .result-match mark {
+  background: var(--panel-alt);
+}
+
+.result-item.is-disabled .result-match--selectable.is-selected mark {
+  background: var(--highlight);
+}
+
+mark {
+  padding: 0 0.1em;
+  background: var(--highlight);
+  color: inherit;
+}
+
+.load-more-button {
+  justify-self: center;
+  min-height: 38px;
+  padding: 0 14px;
+  color: var(--text);
+  box-shadow: 0 8px 18px rgba(17, 40, 58, 0.05);
+  transition:
+    border-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.18s ease;
+}
+
+.load-more-button[hidden],
+.empty-state[hidden] {
+  display: none;
+}
+
+@media (max-width: 630px) {
+  .controls-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "search"
+      "meta"
+      "summary";
+  }
+
+  .search-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .controls-meta > .search-options,
+  .controls-meta > .filter-row {
+    flex-basis: 100%;
+  }
+
+  .search-options {
+    justify-content: flex-start;
+    row-gap: 10px;
+  }
+
+  .search-option-group {
+    width: 100%;
+  }
+
+  .results-summary {
+    min-height: 0;
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+
+  .filter-row {
+    row-gap: 8px;
+  }
+
+  .controls-popover {
+    width: min(220px, calc(100vw - 24px));
+  }
+
+  .search-clear-button {
+    right: 8px;
+  }
+}
+
+@media (max-width: 630px) {
+  .app-shell {
+    padding: 0 12px 24px;
+  }
+
+  .result-header {
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 630px) {
+  .result-header {
+    grid-template-columns: 1fr;
+  }
+
+  .result-toggle {
+    width: 100%;
+  }
+}
+/*$vite$:1*/</style></head><body><div id="app"></div></body></html>
