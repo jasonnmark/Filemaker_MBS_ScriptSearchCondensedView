@@ -3108,136 +3108,40 @@ var scheduleControlsPopoverClose = () => {
 		closeControlsPopover();
 	}, CONTROLS_POPOVER_CLOSE_DELAY_MS);
 };
-var renderResultGroup = (entry) => {
-	const article = document.createElement("article");
-	article.className = "result-card";
-	const isCollapsed = state.collapsedResults.has(entry.scriptId);
-	if (isCollapsed) article.classList.add("is-collapsed");
-	const header = document.createElement("header");
-	header.className = "result-header";
-	const headerMain = document.createElement("div");
-	headerMain.className = "result-head-main";
-	const pathHeader = document.createElement("div");
-	pathHeader.className = "result-path";
-	pathHeader.textContent = entry.groupPath || "Root level script";
-	headerMain.appendChild(pathHeader);
-	const scriptRow = document.createElement("div");
-	scriptRow.className = "result-title-row";
-	const scriptLink = createDeepLink(entry);
-	scriptRow.appendChild(createLinkedElement({
-		href: scriptLink,
-		text: `${entry.scriptName} - ${entry.scriptId}`,
-		className: "result-script-link",
-		title: "Script name and ID"
-	}));
-	const hitCount = document.createElement("span");
-	hitCount.className = "result-hit-count";
-	hitCount.textContent = `${entry.matches.length} ${entry.matches.length === 1 ? "match" : "matches"}`;
-	headerMain.appendChild(scriptRow);
-	headerMain.appendChild(hitCount);
-	header.appendChild(headerMain);
-	const toggleButton = document.createElement("button");
-	toggleButton.type = "button";
-	toggleButton.className = "result-toggle";
-	header.appendChild(toggleButton);
-	article.appendChild(header);
-	const body = document.createElement("div");
-	body.className = "result-body";
-	body.hidden = isCollapsed;
-	const items = document.createElement("div");
-	items.className = "result-items";
+var renderResultGroup = (entry, groupIndex = 0) => {
+	const group = document.createElement("div");
+	group.className = "result-rows";
+	const isAlt = (groupIndex % 2) === 1;
 	for (const match of entry.matches) {
-		const item = document.createElement("section");
-		item.className = `result-item result-item--${match.kind}${match.disabled ? " is-disabled" : ""}`;
-		const topRow = document.createElement("div");
-		topRow.className = "result-item-top";
-		const kind = document.createElement("span");
-		kind.className = `result-kind result-kind--${match.kind}`;
-		kind.textContent = match.kind === "step" ? "Step" : match.label;
-		topRow.appendChild(kind);
-		if (match.kind === "step") {
-			const stepMatchKey = getStepMatchKey(entry, match);
-			const canToggleStep = canToggleStepMatch(match);
-			const isStepExpanded = state.expandedStepMatches.has(stepMatchKey);
-			const stepLabel = `${match.disabled ? "// " : ""}${match.label}${match.line != null ? ` - Line ${match.line}` : ""}`;
-			topRow.appendChild(createLinkedElement({
-				href: createDeepLink(entry, match.line),
-				text: stepLabel,
-				className: "result-step-link"
-			}));
-			if (canToggleStep) {
-				const stepToggleButton = document.createElement("button");
-				stepToggleButton.type = "button";
-				stepToggleButton.className = "result-item-toggle";
-				stepToggleButton.textContent = isStepExpanded ? "Less" : "More";
-				stepToggleButton.setAttribute("aria-expanded", String(isStepExpanded));
-				stepToggleButton.addEventListener("click", () => {
-					if (state.expandedStepMatches.has(stepMatchKey)) state.expandedStepMatches.delete(stepMatchKey);
-					else state.expandedStepMatches.add(stepMatchKey);
-					rerenderVisibleResults();
-				});
-				topRow.appendChild(stepToggleButton);
-			}
-			item.appendChild(topRow);
-			const excerpt = document.createElement("div");
-			excerpt.className = "result-match result-match--selectable";
-			excerpt.style.setProperty("--step-preview-lines", String(STEP_PREVIEW_MAX_LINES));
-			if (canToggleStep) {
-				excerpt.classList.add("result-match--collapsible");
-				excerpt.classList.toggle("is-expanded", isStepExpanded);
-			}
-			excerpt.tabIndex = 0;
-			excerpt.setAttribute("role", "button");
-			excerpt.setAttribute("aria-pressed", "false");
-			excerpt.innerHTML = match.matchHtml;
-			const selectExcerpt = () => {
-				var _state$resultsElement;
-				if (excerpt.classList.contains("is-selected")) return;
-				const selectedExcerpt = (_state$resultsElement = state.resultsElement) === null || _state$resultsElement === void 0 ? void 0 : _state$resultsElement.querySelector(".result-match--selectable.is-selected");
-				if (selectedExcerpt instanceof HTMLElement) {
-					selectedExcerpt.classList.remove("is-selected");
-					selectedExcerpt.setAttribute("aria-pressed", "false");
-				}
-				excerpt.classList.add("is-selected");
-				excerpt.setAttribute("aria-pressed", "true");
-			};
-			excerpt.addEventListener("click", (event) => {
-				event.preventDefault();
-				event.stopPropagation();
-				selectExcerpt();
-			});
-			excerpt.addEventListener("keydown", (event) => {
-				if (event.key !== "Enter" && event.key !== " ") return;
-				event.preventDefault();
-				selectExcerpt();
-			});
-			item.appendChild(excerpt);
-		} else {
-			const value = document.createElement("div");
-			value.className = "result-inline-match";
-			value.innerHTML = match.matchHtml;
-			topRow.appendChild(value);
-			item.appendChild(topRow);
-		}
-		items.appendChild(item);
+		const row = document.createElement("a");
+		row.className = "result-row";
+		if (isAlt) row.classList.add("result-row--alt");
+		if (match.disabled) row.classList.add("is-disabled");
+		row.href = createDeepLink(entry, match.line != null ? match.line : null);
+		const lineCell = document.createElement("span");
+		lineCell.className = "rcell rcell-line";
+		lineCell.textContent = match.line != null ? String(match.line) : "";
+		const lineResizer = document.createElement("span");
+		lineResizer.className = "rcol-resizer";
+		lineResizer.dataset.col = "line";
+		lineCell.appendChild(lineResizer);
+		const nameCell = document.createElement("span");
+		nameCell.className = "rcell rcell-name";
+		nameCell.textContent = entry.scriptName;
+		nameCell.title = entry.scriptName;
+		const nameResizer = document.createElement("span");
+		nameResizer.className = "rcol-resizer";
+		nameResizer.dataset.col = "name";
+		nameCell.appendChild(nameResizer);
+		const stepCell = document.createElement("span");
+		stepCell.className = "rcell rcell-step";
+		stepCell.innerHTML = match.matchHtml;
+		row.appendChild(lineCell);
+		row.appendChild(nameCell);
+		row.appendChild(stepCell);
+		group.appendChild(row);
 	}
-	body.appendChild(items);
-	article.appendChild(body);
-	const syncCollapsedState = () => {
-		const collapsed = state.collapsedResults.has(entry.scriptId);
-		article.classList.toggle("is-collapsed", collapsed);
-		body.hidden = collapsed;
-		toggleButton.textContent = collapsed ? "Show" : "Hide";
-		toggleButton.setAttribute("aria-expanded", String(!collapsed));
-	};
-	toggleButton.addEventListener("click", () => {
-		if (state.collapsedResults.has(entry.scriptId)) state.collapsedResults.delete(entry.scriptId);
-		else state.collapsedResults.add(entry.scriptId);
-		syncCollapsedState();
-		updateToggleAllButton();
-	});
-	syncCollapsedState();
-	return article;
+	return group;
 };
 var renderResults = (reset = false) => {
 	if (!state.resultsElement || !state.loadMoreButton) return;
@@ -3279,7 +3183,7 @@ var renderResults = (reset = false) => {
 	}
 	setEmptyState("");
 	const end = Math.min(state.visibleCount + PAGE_SIZE, visibleResults.length);
-	for (let index = state.visibleCount; index < end; index += 1) state.resultsElement.appendChild(renderResultGroup(visibleResults[index]));
+	for (let index = state.visibleCount; index < end; index += 1) state.resultsElement.appendChild(renderResultGroup(visibleResults[index], index));
 	state.visibleCount = end;
 	state.loadMoreButton.hidden = state.visibleCount >= visibleResults.length;
 	if (!state.loadMoreButton.hidden) state.loadMoreButton.textContent = `Show more (${visibleResults.length - state.visibleCount} remaining)`;
@@ -3418,6 +3322,11 @@ var mountScriptSearchApp = (rootElement) => {
       </section>
       <section class="results-shell">
         <div class="empty-state" hidden></div>
+        <div class="results-header">
+          <span class="rcell rcell-line rhead">Line<span class="rcol-resizer" data-col="line"></span></span>
+          <span class="rcell rcell-name rhead">Script Name<span class="rcol-resizer" data-col="name"></span></span>
+          <span class="rcell rcell-step rhead">Script Step</span>
+        </div>
         <div class="results-list"></div>
         <button class="load-more-button" type="button" hidden>Show more</button>
       </section>
@@ -3441,6 +3350,38 @@ var mountScriptSearchApp = (rootElement) => {
 	state.summaryElement = state.root.querySelector(".results-summary");
 	state.emptyElement = state.root.querySelector(".empty-state");
 	state.resultsElement = state.root.querySelector(".results-list");
+	const resultsShellElement = state.root.querySelector(".results-shell");
+	resultsShellElement.addEventListener("pointerdown", (event) => {
+		const target = event.target;
+		if (!(target instanceof HTMLElement) || !target.classList.contains("rcol-resizer")) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const col = target.dataset.col;
+		const varName = col === "line" ? "--col-line-width" : "--col-name-width";
+		const fallback = col === "line" ? 50 : 150;
+		const initialWidth = parseFloat(getComputedStyle(resultsShellElement).getPropertyValue(varName)) || fallback;
+		const startX = event.clientX;
+		target.setPointerCapture(event.pointerId);
+		const onMove = (e) => {
+			const newWidth = Math.max(20, initialWidth + (e.clientX - startX));
+			resultsShellElement.style.setProperty(varName, newWidth + "px");
+		};
+		const cleanup = () => {
+			target.removeEventListener("pointermove", onMove);
+			target.removeEventListener("pointerup", cleanup);
+			target.removeEventListener("pointercancel", cleanup);
+		};
+		target.addEventListener("pointermove", onMove);
+		target.addEventListener("pointerup", cleanup);
+		target.addEventListener("pointercancel", cleanup);
+	});
+	resultsShellElement.addEventListener("click", (event) => {
+		const target = event.target;
+		if (target instanceof HTMLElement && target.classList.contains("rcol-resizer")) {
+			event.preventDefault();
+			event.stopPropagation();
+		}
+	});
 	state.loadMoreButton = state.root.querySelector(".load-more-button");
 	state.isControlsPopoverOpen = false;
 	state.controlsPopover.hidden = true;
@@ -4476,5 +4417,130 @@ mark {
   .result-toggle {
     width: 100%;
   }
+}
+/* Flat-row results table overrides */
+:root {
+  --bg: #ffffff !important;
+}
+body {
+  background-color: #ffffff !important;
+}
+.app-shell {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0 0 24px;
+}
+.controls-shell {
+  width: 100%;
+  left: 0;
+  transform: none;
+  padding: 6px 8px 8px;
+  background: #ffffff;
+  box-shadow: 0 1px 0 #d8d8d8;
+}
+.controls-shell::after {
+  display: none;
+}
+.results-shell {
+  padding-top: var(--controls-height);
+  padding-left: 0;
+  padding-right: 0;
+  gap: 0;
+  --col-line-width: 50px;
+  --col-name-width: 150px;
+}
+.results-list {
+  display: block;
+  gap: 0;
+  background: #ffffff;
+}
+.results-header {
+  position: sticky;
+  top: var(--controls-height);
+  z-index: 5;
+  display: grid;
+  grid-template-columns: var(--col-line-width) var(--col-name-width) 1fr;
+  align-items: center;
+  background: #ffffff;
+  border-bottom: 1px solid #b8b8b8;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #555;
+}
+.results-header .rcell {
+  padding: 6px 8px;
+}
+.result-rows {
+  display: contents;
+}
+.result-row {
+  display: grid;
+  grid-template-columns: var(--col-line-width) var(--col-name-width) 1fr;
+  align-items: baseline;
+  padding: 2px 0;
+  color: var(--text);
+  text-decoration: none;
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e5e5;
+}
+.result-row--alt {
+  background: #f2f2f2;
+}
+.result-row:hover {
+  text-decoration: underline;
+}
+.result-row.is-disabled {
+  opacity: 0.6;
+}
+.rcell {
+  position: relative;
+  min-width: 0;
+  padding: 0 8px;
+  background: transparent;
+}
+.rcell-line {
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rcell-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rcell-step {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.rcol-resizer {
+  position: absolute;
+  top: 0;
+  right: -1px;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 3;
+  user-select: none;
+  border-right: 1px solid #c4c4c4;
+}
+.rcol-resizer:hover,
+.rcol-resizer:active {
+  border-right-color: #555;
+  background: rgba(0, 0, 0, 0.05);
+}
+.result-row mark {
+  background: yellow;
+  color: inherit;
+  padding: 0;
+  border: 0;
 }
 /*$vite$:1*/</style></head><body><div id="app"></div></body></html>
