@@ -3111,11 +3111,31 @@ var scheduleControlsPopoverClose = () => {
 var renderResultGroup = (entry, groupIndex = 0) => {
 	const group = document.createElement("div");
 	group.className = "result-rows";
-	const isAlt = (groupIndex % 2) === 1;
+	const isCollapsed = state.collapsedResults.has(entry.scriptId);
+	const header = document.createElement("div");
+	header.className = "group-header";
+	if (isCollapsed) header.classList.add("is-collapsed");
+	const toggle = document.createElement("button");
+	toggle.type = "button";
+	toggle.className = "group-toggle";
+	toggle.setAttribute("aria-expanded", String(!isCollapsed));
+	toggle.textContent = ">";
+	const nameLink = document.createElement("a");
+	nameLink.className = "group-name";
+	nameLink.href = createDeepLink(entry);
+	const nameMatch = entry.matches.find((m) => m.kind === "name");
+	if (nameMatch && nameMatch.matchHtml) nameLink.innerHTML = nameMatch.matchHtml;
+	else nameLink.textContent = entry.scriptName;
+	header.appendChild(toggle);
+	header.appendChild(nameLink);
+	group.appendChild(header);
+	const body = document.createElement("div");
+	body.className = "group-body";
+	body.hidden = isCollapsed;
 	for (const match of entry.matches) {
+		if (match.kind === "name") continue;
 		const row = document.createElement("a");
 		row.className = "result-row";
-		if (isAlt) row.classList.add("result-row--alt");
 		if (match.disabled) row.classList.add("is-disabled");
 		row.href = createDeepLink(entry, match.line != null ? match.line : null);
 		const lineCell = document.createElement("span");
@@ -3125,22 +3145,25 @@ var renderResultGroup = (entry, groupIndex = 0) => {
 		lineResizer.className = "rcol-resizer";
 		lineResizer.dataset.col = "line";
 		lineCell.appendChild(lineResizer);
-		const nameCell = document.createElement("span");
-		nameCell.className = "rcell rcell-name";
-		nameCell.textContent = entry.scriptName;
-		nameCell.title = entry.scriptName;
-		const nameResizer = document.createElement("span");
-		nameResizer.className = "rcol-resizer";
-		nameResizer.dataset.col = "name";
-		nameCell.appendChild(nameResizer);
 		const stepCell = document.createElement("span");
 		stepCell.className = "rcell rcell-step";
-		stepCell.innerHTML = match.matchHtml;
+		stepCell.innerHTML = (match.disabled ? "// " : "") + match.matchHtml;
 		row.appendChild(lineCell);
-		row.appendChild(nameCell);
 		row.appendChild(stepCell);
-		group.appendChild(row);
+		body.appendChild(row);
 	}
+	group.appendChild(body);
+	toggle.addEventListener("click", (event) => {
+		event.preventDefault();
+		event.stopPropagation();
+		if (state.collapsedResults.has(entry.scriptId)) state.collapsedResults.delete(entry.scriptId);
+		else state.collapsedResults.add(entry.scriptId);
+		const collapsed = state.collapsedResults.has(entry.scriptId);
+		header.classList.toggle("is-collapsed", collapsed);
+		body.hidden = collapsed;
+		toggle.setAttribute("aria-expanded", String(!collapsed));
+		updateToggleAllButton();
+	});
 	return group;
 };
 var renderResults = (reset = false) => {
@@ -3324,7 +3347,6 @@ var mountScriptSearchApp = (rootElement) => {
         <div class="empty-state" hidden></div>
         <div class="results-header">
           <span class="rcell rcell-line rhead">Line<span class="rcol-resizer" data-col="line"></span></span>
-          <span class="rcell rcell-name rhead">Script Name<span class="rcol-resizer" data-col="name"></span></span>
           <span class="rcell rcell-step rhead">Script Step</span>
         </div>
         <div class="results-list"></div>
@@ -4448,7 +4470,6 @@ body {
   padding-right: 0;
   gap: 0;
   --col-line-width: 50px;
-  --col-name-width: 150px;
 }
 .results-list {
   display: block;
@@ -4460,7 +4481,7 @@ body {
   top: var(--controls-height);
   z-index: 5;
   display: grid;
-  grid-template-columns: var(--col-line-width) var(--col-name-width) 1fr;
+  grid-template-columns: var(--col-line-width) 1fr;
   align-items: center;
   background: #ffffff;
   border-bottom: 1px solid #b8b8b8;
@@ -4475,11 +4496,57 @@ body {
   padding: 6px 8px;
 }
 .result-rows {
-  display: contents;
+  display: block;
+}
+.group-header {
+  display: grid;
+  grid-template-columns: 1.2em 1fr;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  background: #d6dce2;
+  border-bottom: 1px solid #b8c0c8;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+}
+.group-toggle {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 0;
+  width: 1.2em;
+  text-align: center;
+  color: #333;
+  transition: transform 0.15s ease;
+  line-height: 1;
+}
+.group-header:not(.is-collapsed) .group-toggle {
+  transform: rotate(90deg);
+}
+.group-name {
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 700;
+}
+.group-name:hover {
+  text-decoration: underline;
+}
+.group-name mark {
+  background: yellow;
+  color: inherit;
+  padding: 0;
+  border: 0;
+}
+.group-body[hidden] {
+  display: none;
 }
 .result-row {
   display: grid;
-  grid-template-columns: var(--col-line-width) var(--col-name-width) 1fr;
+  grid-template-columns: var(--col-line-width) 1fr;
   align-items: baseline;
   padding: 2px 0;
   color: var(--text);
@@ -4491,14 +4558,11 @@ body {
   background: #ffffff;
   border-bottom: 1px solid #e5e5e5;
 }
-.result-row--alt {
-  background: #f2f2f2;
-}
 .result-row:hover {
   text-decoration: underline;
 }
 .result-row.is-disabled {
-  opacity: 0.6;
+  opacity: 0.45;
 }
 .rcell {
   position: relative;
@@ -4508,11 +4572,6 @@ body {
 }
 .rcell-line {
   text-align: right;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.rcell-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
