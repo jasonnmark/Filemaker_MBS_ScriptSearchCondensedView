@@ -6,21 +6,21 @@ A modified `search.html` for the MBS FileMaker Plugin's Script Search window. Ad
 
 ## Installation (macOS)
 
-1. Locate the MBS plugin's `Resources` folder. Default path for FileMaker Pro 22:
+1. Locate your FileMaker Extensions folder. Default path for FileMaker Pro 22:
 
-       ~/Library/Application Support/FileMaker/FileMaker Pro/22.0/Extensions/MBS.fmplugin/Contents/Resources/
+       ~/Library/Application Support/FileMaker/FileMaker Pro/22.0/Extensions/
 
    For other FileMaker Pro versions, replace `22.0` with the version you have installed.
 
-2. In that folder, rename the existing `search.html` to `search.original.html` so you can revert later.
+2. Download `search.html` from this repo and drop it into the Extensions folder, **next to `MBS.fmplugin`** (not inside the plugin bundle).
 
-3. Download `search.html` from this repo and drop it into the same folder.
+3. Restart FileMaker Pro.
 
-4. Restart FileMaker Pro.
+The MBS plugin will pick up `search.html` from this location and use it instead of the default copy bundled inside the plugin. The original file inside the plugin is left untouched.
 
 ## Reverting
 
-Delete the new `search.html` and rename `search.original.html` back to `search.html`.
+Delete `search.html` from the Extensions folder. The plugin will fall back to its built-in copy.
 
 ## Using the new view
 
@@ -31,9 +31,9 @@ Delete the new `search.html` and rename `search.original.html` back to `search.h
 
 ## Notes
 
-- When MBS releases a plugin update, the installer will overwrite `search.html`. Re-apply this file after each MBS update.
+- Because `search.html` lives next to the plugin rather than inside it, MBS plugin updates no longer overwrite it. Updating the plugin should be safe.
 - Quoted-phrase search works in the default search mode. In fuzzy/tolerant mode the underlying tokenizer may still split the phrase.
-- Windows users: the plugin folder is in a different location (something like `C:\Users\<you>\AppData\Local\FileMaker\Extensions\MBS.fmplugin\Contents\Resources\`). The file itself should still work; not tested.
+- Windows users: the Extensions folder is in a different location (something like `C:\Users\<you>\AppData\Local\FileMaker\Extensions\`). Drop `search.html` there, next to `MBS.fmplugin`. Not tested.
 
 ## Disclaimer
 
